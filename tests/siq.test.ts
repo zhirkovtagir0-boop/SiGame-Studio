@@ -1,16 +1,17 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import JSZip from "jszip";
-import { importSiq, serializePackage, updateQuestion, updatePackageName, exportSiq } from "../src/siq";
+import { importSiq, updateQuestion, updatePackageName, exportSiq } from "../src/siq";
 
 const sample = `<?xml version="1.0" encoding="utf-8"?>
-<pack name="Мой первый пак" version="5" publisher="foma" language="ru" generator="SiGame Studio">
+<package name="Мой первый пак" version="5" publisher="foma" language="ru" generator="SiGame Studio">
  <rounds><round name="Первый раунд"><themes><theme name="кто молодец??"><questions>
  <question price="100"><params><param name="question" type="content"><item type="text">кто молодец?</item></param></params><right><answer>chat gpt!!!</answer></right><wrong/></question>
  </questions></theme></themes></round></rounds>
-</pack>`;
+</package>`;
 
 describe("SIQ import/export", () => {
-  it("reads a <pack> root and nested question fields", async () => {
+  it("reads the package root from the real sample format and nested question fields", async () => {
     const zip = new JSZip(); zip.file("content.xml", sample);
     const file = new File([await zip.generateAsync({type:"blob"})], "sample.siq");
     const pkg = await importSiq(file);

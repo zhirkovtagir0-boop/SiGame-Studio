@@ -91,3 +91,77 @@ export function updateQuestion(question: QuestionView, patch: { price?: string; 
   if (patch.text !== undefined) { setQuestionText(question.element, patch.text); question.text = patch.text; }
   if (patch.answer !== undefined) { setRightAnswer(question.element, patch.answer); question.answer = patch.answer; }
 }
+
+function namedElement(doc: XMLDocument, name: string, attrs: Record<string, string> = {}): Element {
+  const element = doc.createElement(name);
+  for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, value);
+  return element;
+}
+
+export function addRound(pkg: PackageView): void {
+  let roundsNode = directChild(pkg.root, "rounds");
+  if (!roundsNode) {
+    roundsNode = namedElement(pkg.document, "rounds");
+    pkg.root.appendChild(roundsNode);
+  }
+  const round = namedElement(pkg.document, "round", { name: "Новый раунд" });
+  round.appendChild(namedElement(pkg.document, "themes"));
+  roundsNode.appendChild(round);
+  pkg.rounds.push({ element: round, name: "Новый раунд", themes: [] });
+}
+
+export function removeRound(pkg: PackageView, index: number): void {
+  const round = pkg.rounds[index];
+  if (!round) return;
+  round.element.remove();
+  pkg.rounds.splice(index, 1);
+}
+
+export function addTheme(pkg: PackageView, roundIndex: number): void {
+  const round = pkg.rounds[roundIndex];
+  if (!round) return;
+  let themesNode = directChild(round.element, "themes");
+  if (!themesNode) {
+    themesNode = namedElement(pkg.document, "themes");
+    round.element.appendChild(themesNode);
+  }
+  const theme = namedElement(pkg.document, "theme", { name: "Новая тема" });
+  theme.appendChild(namedElement(pkg.document, "questions"));
+  themesNode.appendChild(theme);
+  round.themes.push({ element: theme, name: "Новая тема", questions: [] });
+}
+
+export function removeTheme(round: RoundView, themeIndex: number): void {
+  const theme = round.themes[themeIndex];
+  if (!theme) return;
+  theme.element.remove();
+  round.themes.splice(themeIndex, 1);
+}
+
+export function addQuestion(pkg: PackageView, roundIndex: number, themeIndex: number): void {
+  const theme = pkg.rounds[roundIndex]?.themes[themeIndex];
+  if (!theme) return;
+  let questionsNode = directChild(theme.element, "questions");
+  if (!questionsNode) {
+    questionsNode = namedElement(pkg.document, "questions");
+    theme.element.appendChild(questionsNode);
+  }
+  const question = namedElement(pkg.document, "question", { price: "100" });
+  const params = namedElement(pkg.document, "params");
+  const param = namedElement(pkg.document, "param", { name: "question", type: "content" });
+  param.appendChild(namedElement(pkg.document, "item", { type: "text" }));
+  params.appendChild(param);
+  question.appendChild(params);
+  const right = namedElement(pkg.document, "right");
+  right.appendChild(namedElement(pkg.document, "answer"));
+  question.appendChild(right);
+  questionsNode.appendChild(question);
+  theme.questions.push({ element: question, price: "100", text: "", answer: "" });
+}
+
+export function removeQuestion(theme: ThemeView, questionIndex: number): void {
+  const question = theme.questions[questionIndex];
+  if (!question) return;
+  question.element.remove();
+  theme.questions.splice(questionIndex, 1);
+}

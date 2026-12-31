@@ -3,10 +3,14 @@ import {
   importSiq, exportSiq, createPackage, updatePackageName, updatePublisher, updateRoundName, updateRoundType,
   updateThemeName, updateQuestion, addRound, removeRound, addTheme, removeTheme, addQuestion, removeQuestion,
   questionContent, canAddContent, addText, updateContent, removeContent, questionAnswers, addAnswer, updateAnswer, removeAnswer,
-  questionType, canEditType, updateType, modernTypes, addMedia, archiveMediaPath
+  questionType, canEditType, updateType, modernTypes, addMedia, archiveMediaPath, previewMedia
 } from "./siq";
 import type { ContentEntry, MediaType } from "./siq";
 import type { PackageView } from "./model";
+import { EditHistory, snapshot, restore } from "./history";
+import { draftInfo, saveDraft, loadDraft, clearDraft } from "./recovery";
+import { inspectPackage } from "./validation";
+import type { Issue } from "./validation";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 let current: PackageView | null = null;
@@ -14,6 +18,14 @@ let status = "Открой .siq-файл или создай новый паке
 let dirty = false;
 let busy = false;
 let previewUrls: string[] = [];
+const history = new EditHistory();
+let lastEdit: HTMLElement | null = null;
+let checks: Issue[] | null = null;
+let pendingDraft: Awaited<ReturnType<typeof draftInfo>>;
+let recoveryStatus = "";
+let recoveryTimer: number | undefined;
+let recoveryQueue: Promise<void> = Promise.resolve();
+let recoveryGeneration = 0;
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]!));
 const mediaLabels: Record<string, string> = { image: "Картинка", audio: "Аудио", video: "Видео", text: "Текст", say: "Реплика" };
 const accepts: Record<MediaType, string> = { image: ".png,.jpg,.jpeg,.gif,.webp,.bmp", audio: ".mp3,.wav,.ogg,.m4a,.aac,.flac,.wma", video: ".mp4,.webm,.mov,.mkv,.avi,.wmv" };
@@ -23,8 +35,64 @@ function statusText(message: string): void {
   const node = app.querySelector(".status");
   if (node) node.textContent = message;
 }
+function updateHistoryButtons(): void {
+  const undo = app.querySelector<HTMLButtonElement>("#undo"), redo = app.querySelector<HTMLButtonElement>("#redo");
+  if (undo) undo.disabled = busy || !history.canUndo;
+  if (redo) redo.disabled = busy || !history.canRedo;
+}
+function beforeEdit(group?: HTMLElement): void {
+  if (!current || (group && lastEdit === group)) return;
+  history.record(snapshot(current));
+  lastEdit = group ?? null;
+  updateHistoryButtons();
+}
+function updateRecoveryStatus(message: string): void {
+  recoveryStatus = message;
+  const node = app.querySelector("#recovery-status");
+  if (node) node.textContent = message;
+}
+function scheduleDraft(): void {
+  window.clearTimeout(recoveryTimer);
+  const generation = ++recoveryGeneration;
+  updateRecoveryStatus("Сохраняю черновик…");
+  recoveryTimer = window.setTimeout(() => {
+    const pkg = current;
+    if (!pkg || !dirty || generation !== recoveryGeneration) return;
+    const value = snapshot(pkg), name = pkg.name;
+    recoveryQueue = recoveryQueue.catch(() => {}).then(async () => {
+      if (generation !== recoveryGeneration) return;
+      try {
+        await saveDraft(value, name);
+        if (generation === recoveryGeneration) updateRecoveryStatus("Черновик сохранён в этом браузере");
+      } catch {
+        if (generation === recoveryGeneration) updateRecoveryStatus("Черновик не сохранился. Скачай .siq, чтобы не потерять правки.");
+      }
+    });
+  }, 550);
+}
+function removeDraft(): void {
+  window.clearTimeout(recoveryTimer);
+  ++recoveryGeneration;
+  pendingDraft = undefined;
+  updateRecoveryStatus("");
+  recoveryQueue = recoveryQueue.catch(() => {}).then(() => clearDraft()).catch(() => {});
+}
+function setPackage(pkg: PackageView, unsaved: boolean): void {
+  current = pkg; dirty = unsaved; history.clear(); lastEdit = null; checks = null; pendingDraft = undefined;
+}
+function travel(direction: "undo" | "redo"): void {
+  if (!current || busy) return;
+  const next = history[direction](snapshot(current));
+  if (!next) return;
+  current = restore(next); lastEdit = null;
+  changed(direction === "undo" ? "Изменение отменено" : "Изменение возвращено");
+  render();
+}
 function changed(message = "Есть несохранённые изменения"): void {
   dirty = true;
+  checks = null;
+  app.querySelector("#checks")?.remove();
+  scheduleDraft();
   statusText(message);
   const marker = app.querySelector("#dirty");
   if (marker) marker.textContent = "● Не сохранено";
@@ -37,7 +105,8 @@ window.addEventListener("beforeunload", e => {
   if (dirty) { e.preventDefault(); e.returnValue = ""; }
 });
 function canReplace(): boolean {
-  return !dirty || confirm("В пакете есть несохранённые изменения. Закрыть его?");
+  if (dirty) return confirm("В пакете есть несохранённые изменения. Закрыть его?");
+  return !pendingDraft || confirm("Новый пакет заменит сохранённый здесь черновик. Продолжить?");
 }
 function filePicker(label: string): string {
   return `<label class="secondary filepick">${label}<input aria-label="${label}" id="file" type="file" accept=".siq,.zip" ${busy ? "disabled" : ""}></label>`;
@@ -53,7 +122,7 @@ function bindFile(): void {
     render();
     try {
       const loaded = await importSiq(file);
-      current = loaded; dirty = false; status = "Загружен: " + file.name;
+      setPackage(loaded, false); removeDraft(); status = "Загружен: " + file.name;
     } catch (err) {
       // Keep the current package (including its unsaved edits) when opening a broken file fails.
       status = "Не удалось открыть: " + (err instanceof Error ? err.message : "неизвестная ошибка");
@@ -61,7 +130,25 @@ function bindFile(): void {
   });
   app.querySelector<HTMLButtonElement>("#new")?.addEventListener("click", () => {
     if (busy || !canReplace()) return;
-    current = createPackage(); changed("Создан новый пакет"); render();
+    setPackage(createPackage(), true); changed("Создан новый пакет"); render();
+  });
+  app.querySelector<HTMLButtonElement>("#recover")?.addEventListener("click", async () => {
+    if (busy) return;
+    busy = true; status = "Восстанавливаю черновик…"; render();
+    try {
+      const draft = await loadDraft();
+      if (!draft) throw new Error("Черновик больше недоступен.");
+      setPackage(restore(draft), true);
+      status = "Черновик восстановлен";
+      updateRecoveryStatus("Черновик сохранён в этом браузере");
+    } catch (error) {
+      status = error instanceof Error ? error.message : "Не удалось восстановить черновик.";
+    } finally { busy = false; render(); }
+  });
+  app.querySelector<HTMLButtonElement>("#discard-draft")?.addEventListener("click", () => {
+    if (busy || !confirm("Удалить сохранённый черновик?")) return;
+    removeDraft();
+    status = "Черновик удалён"; render();
   });
 }
 function updateStructure(message: string): void { changed(message); render(); }
@@ -76,79 +163,82 @@ function bindEditor(p: PackageView): void {
     return p.rounds[r].themes[t].questions[q];
   };
   on<HTMLButtonElement>("#add-round", "click", () => {
-    addRound(p); updateStructure("Добавлен раунд"); document.getElementById("round-" + (p.rounds.length - 1))?.scrollIntoView();
+    beforeEdit(); addRound(p); updateStructure("Добавлен раунд"); document.getElementById("round-" + (p.rounds.length - 1))?.scrollIntoView();
   });
   on<HTMLButtonElement>("[data-remove-round]", "click", el => {
     if (confirm("Удалить раунд вместе со всеми его темами и вопросами?")) {
-      removeRound(p, Number(el.dataset.removeRound)); updateStructure("Раунд удалён");
+      beforeEdit(); removeRound(p, Number(el.dataset.removeRound)); updateStructure("Раунд удалён");
     }
   });
   on<HTMLButtonElement>("[data-add-theme]", "click", el => {
-    addTheme(p, Number(el.dataset.addTheme)); updateStructure("Добавлена тема");
+    beforeEdit(); addTheme(p, Number(el.dataset.addTheme)); updateStructure("Добавлена тема");
   });
   on<HTMLButtonElement>("[data-remove-theme]", "click", el => {
     const [r,t] = indices(el.dataset.removeTheme!);
-    if (confirm("Удалить тему вместе со всеми вопросами?")) { removeTheme(p.rounds[r], t); updateStructure("Тема удалена"); }
+    if (confirm("Удалить тему вместе со всеми вопросами?")) { beforeEdit(); removeTheme(p.rounds[r], t); updateStructure("Тема удалена"); }
   });
   on<HTMLButtonElement>("[data-add-question]", "click", el => {
     const [r,t] = indices(el.dataset.addQuestion!);
-    addQuestion(p, r, t); updateStructure("Добавлен вопрос");
+    beforeEdit(); addQuestion(p, r, t); updateStructure("Добавлен вопрос");
   });
   on<HTMLButtonElement>("[data-remove-question]", "click", el => {
     const [r,t,q] = indices(el.dataset.removeQuestion!);
-    if (confirm("Удалить этот вопрос?")) { removeQuestion(p.rounds[r].themes[t], q); updateStructure("Вопрос удалён"); }
+    if (confirm("Удалить этот вопрос?")) { beforeEdit(); removeQuestion(p.rounds[r].themes[t], q); updateStructure("Вопрос удалён"); }
   });
   on<HTMLInputElement>("#packname", "input", el => {
-    updatePackageName(p, el.value);
+    beforeEdit(el); updatePackageName(p, el.value);
     app.querySelector("h1")!.textContent = p.name || "Пакет без названия";
     changed();
   });
-  on<HTMLInputElement>("#publisher", "input", el => { updatePublisher(p, el.value); changed(); });
+  on<HTMLInputElement>("#publisher", "input", el => { beforeEdit(el); updatePublisher(p, el.value); changed(); });
   on<HTMLInputElement>("[data-round]", "input", el => {
-    const i = Number(el.dataset.round); updateRoundName(p.rounds[i], el.value);
+    beforeEdit(el); const i = Number(el.dataset.round); updateRoundName(p.rounds[i], el.value);
     const link = app.querySelector("[data-nav-round='" + i + "']");
     if (link) link.textContent = (i+1) + ". " + el.value;
     changed();
   });
   on<HTMLSelectElement>("[data-round-type]", "change", el => {
-    updateRoundType(p.rounds[Number(el.dataset.roundType)], el.value); changed();
+    beforeEdit(); updateRoundType(p.rounds[Number(el.dataset.roundType)], el.value); changed();
   });
   on<HTMLInputElement>("[data-theme]", "input", el => {
-    const [r,t] = indices(el.dataset.theme!); updateThemeName(p.rounds[r].themes[t], el.value); changed();
+    beforeEdit(el); const [r,t] = indices(el.dataset.theme!); updateThemeName(p.rounds[r].themes[t], el.value); changed();
   });
-  on<HTMLInputElement>("[data-price]", "input", el => { updateQuestion(questionAt(el.dataset.price!), {price:el.value}); changed(); });
-  on<HTMLSelectElement>("[data-qtype]", "change", el => { updateType(questionAt(el.dataset.qtype!), el.value); changed(); });
+  on<HTMLInputElement>("[data-price]", "input", el => { beforeEdit(el); updateQuestion(questionAt(el.dataset.price!), {price:el.value}); changed(); });
+  on<HTMLSelectElement>("[data-qtype]", "change", el => { beforeEdit(); updateType(questionAt(el.dataset.qtype!), el.value); changed(); });
   on<HTMLTextAreaElement>("[data-text]", "input", el => {
     const question = questionAt(el.dataset.text!);
-    updateContent(question, questionContent(question)[Number(el.dataset.index)], el.value); changed();
+    beforeEdit(el); updateContent(question, questionContent(question)[Number(el.dataset.index)], el.value); changed();
   });
   on<HTMLButtonElement>("[data-add-text]", "click", el => {
-    addText(questionAt(el.dataset.addText!)); updateStructure("Добавлен текстовый фрагмент");
+    beforeEdit(); addText(questionAt(el.dataset.addText!)); updateStructure("Добавлен текстовый фрагмент");
   });
   on<HTMLButtonElement>("[data-remove-content]", "click", el => {
     const question = questionAt(el.dataset.removeContent!);
     if (confirm("Удалить этот фрагмент вопроса?")) {
-      removeContent(question, questionContent(question)[Number(el.dataset.index)]);
+      beforeEdit(); removeContent(question, questionContent(question)[Number(el.dataset.index)]);
       updateStructure("Фрагмент удалён");
     }
   });
-  on<HTMLInputElement>("[data-answer]", "input", el => {
+  on<HTMLTextAreaElement>("[data-answer]", "input", el => {
     const question = questionAt(el.dataset.answer!);
-    updateAnswer(question, questionAnswers(question)[Number(el.dataset.index)], el.value); changed();
+    beforeEdit(el); updateAnswer(question, questionAnswers(question)[Number(el.dataset.index)], el.value); changed();
   });
   on<HTMLButtonElement>("[data-add-answer]", "click", el => {
-    addAnswer(questionAt(el.dataset.addAnswer!)); updateStructure("Добавлен вариант ответа");
+    beforeEdit(); addAnswer(questionAt(el.dataset.addAnswer!)); updateStructure("Добавлен вариант ответа");
   });
   on<HTMLButtonElement>("[data-remove-answer]", "click", el => {
     const question = questionAt(el.dataset.removeAnswer!);
-    removeAnswer(question, questionAnswers(question)[Number(el.dataset.index)]); updateStructure("Вариант ответа удалён");
+    beforeEdit(); removeAnswer(question, questionAnswers(question)[Number(el.dataset.index)]); updateStructure("Вариант ответа удалён");
   });
   on<HTMLInputElement>("[data-media]", "change", el => {
     const file = el.files?.[0]; el.value = ""; if (!file) return;
     const question = questionAt(el.dataset.media!);
     const type = el.dataset.type as MediaType;
+    const previous = snapshot(p);
     busy = true; status = "Добавляю вложение…"; render();
-    void addMedia(p, question, file, type).then(() => changed("Добавлено: " + file.name))
+    void addMedia(p, question, file, type).then(() => {
+      history.record(previous); lastEdit = null; changed("Добавлено: " + file.name);
+    })
       .catch(err => statusText(err instanceof Error ? err.message : "Не удалось добавить вложение"))
       .finally(() => { busy = false; render(); });
   });
@@ -157,10 +247,9 @@ function bindEditor(p: PackageView): void {
     const path = archiveMediaPath(p, entry);
     if (!path) { statusText("Вложение отсутствует в архиве"); return; }
     el.disabled = true;
-    void p.archive.file(path)!.async("blob").then(blob => {
+    void previewMedia(p, path, mimeType(entry)).then(blob => {
       if (!el.isConnected) return;
-      const mime = mimeType(entry);
-      const url = URL.createObjectURL(new Blob([blob], { type: mime }));
+      const url = URL.createObjectURL(blob);
       previewUrls.push(url);
       const media = document.createElement(entry.type === "image" ? "img" : entry.type === "audio" ? "audio" : "video");
       media.src = url;
@@ -168,12 +257,31 @@ function bindEditor(p: PackageView): void {
       else media.controls = true;
       media.className = "media-preview";
       el.parentElement!.appendChild(media); el.remove();
-    }).catch(() => { el.disabled = false; statusText("Не удалось просмотреть вложение"); });
+    }).catch(error => {
+      if (!el.isConnected) return;
+      el.disabled = false; statusText(error instanceof Error ? error.message : "Не удалось просмотреть вложение");
+    });
+  });
+  on<HTMLButtonElement>("#undo", "click", () => travel("undo"));
+  on<HTMLButtonElement>("#redo", "click", () => travel("redo"));
+  on<HTMLButtonElement>("#check", "click", () => {
+    checks = inspectPackage(p);
+    render(); document.getElementById("checks")?.focus();
+  });
+  on<HTMLButtonElement>("[data-check-question]", "click", el => {
+    document.getElementById("q-" + el.dataset.checkQuestion)?.querySelector("input")?.focus();
   });
   on<HTMLButtonElement>("#save", "click", () => {
-    const invalid = Array.from(app.querySelectorAll<HTMLInputElement>("[data-price]")).find(el => !el.validity.valid || !el.value.trim());
+    const issues = inspectPackage(p);
+    const invalid = issues.find(issue => issue.severity === "error");
     if (invalid) {
-      invalid.reportValidity(); invalid.focus(); statusText("Стоимость вопроса должна быть целым числом от -1 до 2147483647 (-1 — пустой вопрос)."); return;
+      checks = issues; status = invalid.label; render();
+      if (invalid.question) document.getElementById("q-" + invalid.question)?.querySelector("input")?.focus();
+      return;
+    }
+    const warnings = issues.filter(issue => issue.severity === "warning").length;
+    if (warnings && !confirm("Проверка нашла предупреждения (" + warnings + "). Всё равно скачать пакет?")) {
+      checks = issues; render(); document.getElementById("checks")?.focus(); return;
     }
     busy = true; status = "Собираю пакет…"; render();
     void exportSiq(p).then(blob => {
@@ -182,7 +290,7 @@ function bindEditor(p: PackageView): void {
       a.href = url; a.download = (p.name.trim().replace(/[\\/:*?"<>|\x00-\x1f]/g, "_") || "sigame-pack") + ".siq";
       document.body.appendChild(a); a.click(); a.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      dirty = false; status = "Пакет экспортирован";
+      dirty = false; removeDraft(); status = "Пакет экспортирован";
     }).catch(err => { status = err instanceof Error ? err.message : "Не удалось экспортировать пакет"; })
       .finally(() => { busy = false; render(); });
   });
@@ -197,22 +305,29 @@ function contentMarkup(p: PackageView, key: string, entry: ContentEntry, i: numb
   const label = mediaLabels[entry.type] || entry.type;
   const path = archiveMediaPath(p, entry);
   return `<div class="content-item"><div class="item-head"><span>${esc(label)}</span><button class="danger subtle" data-remove-content="${key}" data-index="${i}">Удалить фрагмент</button></div>
-    ${entry.editable ? `<textarea aria-label="Текст вопроса" data-text="${key}" data-index="${i}">${esc(entry.value)}</textarea>`
+    ${entry.editable ? `<textarea aria-label="Текст вопроса" data-text="${key}" data-index="${i}">
+${esc(entry.value)}</textarea>`
       : `<div class="media-name">${esc(entry.value || "(пусто)")}</div>${path ? `<button class="secondary mini" data-preview="${key}" data-index="${i}">Просмотр</button>` : `<div class="muted small">${entry.reference ? "Вложение не найдено или формат не поддерживается" : "Исходный фрагмент сохранён без изменений"}</div>`}`}</div>`;
+}
+function checksMarkup(): string {
+  if (checks === null) return "";
+  return `<section class="checks" id="checks" tabindex="-1" aria-label="Проверка пакета"><h2>Проверка пакета</h2>
+  ${checks.length === 0 ? "<p>Замечаний нет.</p>" : `<ul>${checks.slice(0,30).map(issue=>`<li><strong>${issue.severity === "error" ? "Ошибка:" : "Внимание:"}</strong> ${esc(issue.label)} ${issue.question ? `<button class="secondary mini" data-check-question="${issue.question}">К вопросу</button>`:""}</li>`).join("")}</ul>${checks.length > 30 ? `<p>И ещё ${checks.length - 30}.</p>` : ""}`}</section>`;
 }
 function render(): void {
   clearPreviews();
   if (!current) {
-    app.innerHTML = `<main class="welcome"><div class="brand">SiGame <span>Studio</span></div><p class="muted">Редактор пакетов для SIGame</p><div class="actions"><button class="primary" id="new">Создать пакет</button>${filePicker("Открыть .siq")}</div><p class="status" role="status">${esc(status)}</p><p class="hint">Файлы остаются в твоём браузере. Ничего не отправляется на сервер.</p></main>`;
+    const draft = pendingDraft ? `<section class="recover"><h2>Есть несохранённый черновик</h2><p>${esc(pendingDraft.name || "Пакет без названия")}</p><div class="actions"><button id="recover" class="primary">Восстановить</button><button id="discard-draft" class="secondary">Удалить черновик</button></div></section>` : "";
+    app.innerHTML = `<main class="welcome"><div class="brand">SiGame <span>Studio</span></div><p class="muted">Редактор пакетов для SIGame</p><div class="actions"><button class="primary" id="new">Создать пакет</button>${filePicker("Открыть .siq")}</div><p class="status" role="status">${esc(status)}</p>${draft}<p class="hint">Файлы остаются в твоём браузере. Ничего не отправляется на сервер.</p></main>`;
   } else {
     const p = current;
     const themesCount = p.rounds.reduce((sum,r) => sum+r.themes.length,0);
     const questionsCount = p.rounds.reduce((sum,r) => sum+r.themes.reduce((s,t)=>s+t.questions.length,0),0);
-    app.innerHTML = `<header><div class="brand small">SiGame <span>Studio</span></div><div class="actions"><button class="secondary" id="new">Новый</button>${filePicker("Открыть") }<button class="primary" id="save">Скачать .siq</button></div></header>
+    app.innerHTML = `<header><div class="brand small">SiGame <span>Studio</span></div><div class="actions"><button class="secondary" id="new">Новый</button>${filePicker("Открыть") }<div class="history-actions"><button class="secondary mini" id="undo" aria-label="Отменить" title="Отменить (Ctrl+Z)">↶</button><button class="secondary mini" id="redo" aria-label="Вернуть" title="Вернуть (Ctrl+Shift+Z)">↷</button></div><button class="secondary" id="check">Проверить</button><button class="primary" id="save">Скачать .siq</button></div></header>
     <main class="layout"><aside class="sidebar"><div class="sidebar-inner"><div class="eyebrow">ПАКЕТ · ${esc(p.version || "—")}</div><label class="sidebar-label">Название<input class="packname" id="packname" value="${esc(p.name)}"></label><label class="sidebar-label">Издатель<input class="packname" id="publisher" value="${esc(p.publisher)}"></label>
-    <div class="meta">Раунды: ${p.rounds.length} · Темы: ${themesCount}<br>Вопросы: ${questionsCount}</div><p id="dirty" class="dirty">${dirty ? "● Не сохранено" : "✓ Без изменений"}</p><p class="status" role="status">${esc(status)}</p>
+    <div class="meta">Раунды: ${p.rounds.length} · Темы: ${themesCount}<br>Вопросы: ${questionsCount}</div><p id="dirty" class="dirty">${dirty ? "● Не сохранено" : "✓ Без изменений"}</p><p class="status" role="status">${esc(status)}</p><p class="muted small" id="recovery-status">${esc(recoveryStatus)}</p>
     <button class="add-button" id="add-round">＋ Добавить раунд</button><nav aria-label="Раунды">${p.rounds.map((r,i)=>`<a href="#round-${i}" data-nav-round="${i}">${i+1}. ${esc(r.name)}</a>`).join("")}</nav></div></aside>
-    <section class="content"><div class="section-head"><div class="eyebrow">СОДЕРЖИМОЕ</div><h1>${esc(p.name || "Пакет без названия")}</h1></div>
+    <section class="content"><div class="section-head"><div class="eyebrow">СОДЕРЖИМОЕ</div><h1>${esc(p.name || "Пакет без названия")}</h1></div>${checksMarkup()}
     ${p.rounds.map((r,ri)=>{
       const rt = r.element.getAttribute("type") || "standard";
       return `<article class="round" id="round-${ri}"><div class="round-title"><span>Раунд ${ri+1}</span><input data-round="${ri}" value="${esc(r.name)}" aria-label="Название раунда"><select aria-label="Тип раунда" data-round-type="${ri}">${!["standard","final"].includes(rt)?`<option selected disabled>${esc(rt)}</option>`:""}<option value="standard" ${rt==="standard"?"selected":""}>Обычный</option><option value="final" ${rt==="final"?"selected":""}>Финальный</option></select><button class="danger" data-remove-round="${ri}">Удалить раунд</button></div>
@@ -220,18 +335,34 @@ function render(): void {
       ${t.questions.map((q,qi)=>{
         const key = ri+":"+ti+":"+qi;
         const ct = questionType(q);
-        return `<div class="question"><div class="question-side"><label class="price-edit">Баллы<input type="number" step="1" min="-1" max="2147483647" required data-price="${key}" value="${esc(q.price)}" aria-label="Стоимость вопроса"></label><span class="question-index">№${qi+1}</span></div>
+        return `<div class="question" id="q-${key}"><div class="question-side"><label class="price-edit">Баллы<input type="number" step="1" min="-1" max="2147483647" required data-price="${key}" value="${esc(q.price)}" aria-label="Стоимость вопроса"></label><span class="question-index">№${qi+1}</span></div>
         <div class="qfields"><div class="item-head"><span>Тип вопроса</span>${canEditType(q) ? `<select aria-label="Тип вопроса" data-qtype="${key}">${Object.entries(modernTypes).map(([v,l])=>`<option value="${v}" ${ct===v?"selected":""}>${l}</option>`).join("")}</select>` : `<span class="muted">${esc(ct || "Исходный тип")} · сохранён</span>`}</div>
         <div class="field-title">Вопрос</div>${questionContent(q).map((entry,i)=>contentMarkup(p,key,entry,i)).join("") || `<div class="empty">Нет доступных фрагментов текста.</div>`}
         ${canAddContent(q)?`<div class="inline-actions"><button class="secondary mini" data-add-text="${key}">＋ Текст</button>${Object.keys(accepts).map(type=>`<label class="secondary mini filepick">＋ ${mediaLabels[type]}<input aria-label="Добавить ${mediaLabels[type]}" type="file" data-media="${key}" data-type="${type}" accept="${accepts[type as MediaType]}"></label>`).join("")}</div>`:`<div class="muted small">Нестандартные параметры сохранены.</div>`}
-        <div class="field-title">Правильные ответы</div>${questionAnswers(q).map((a,i)=>`<div class="answer-row"><input data-answer="${key}" data-index="${i}" aria-label="Правильный ответ ${i+1}" value="${esc(a.textContent ?? "")}" ${a.children.length?"readonly":""}><button class="danger subtle" data-remove-answer="${key}" data-index="${i}" aria-label="Удалить ответ ${i+1}">×</button></div>`).join("")}
+        <div class="field-title">Правильные ответы</div>${questionAnswers(q).map((a,i)=>`<div class="answer-row"><textarea rows="1" data-answer="${key}" data-index="${i}" aria-label="Правильный ответ ${i+1}" ${a.children.length?"readonly":""}>
+${esc(a.textContent ?? "")}</textarea><button class="danger subtle" data-remove-answer="${key}" data-index="${i}" aria-label="Удалить ответ ${i+1}">×</button></div>`).join("")}
         <div class="inline-actions"><button class="secondary mini" data-add-answer="${key}">＋ Вариант ответа</button><button class="danger subtle remove-question" data-remove-question="${key}">Удалить вопрос</button></div></div></div>`;
       }).join("") || '<div class="empty">В этой теме пока нет вопросов.</div>'}</div><button class="add-button small-add" data-add-question="${ri}:${ti}">＋ Добавить вопрос</button></div>`).join("") || '<div class="empty">В этом раунде пока нет тем.</div>'}<button class="add-button" data-add-theme="${ri}">＋ Добавить тему</button></article>`;
     }).join("") || '<div class="empty large">В пакете пока нет раундов. Добавь раунд.</div>'}
     </section></main>`;
-    bindEditor(p);
+    bindEditor(p); updateHistoryButtons();
   }
   bindFile();
   if (busy) app.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLTextAreaElement | HTMLSelectElement>("input,button,textarea,select").forEach(el => el.disabled = true);
 }
+app.addEventListener("focusout", () => { lastEdit = null; });
+document.addEventListener("keydown", event => {
+  if (!current || busy || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+  if (event.key.toLowerCase() === "s") {
+    event.preventDefault(); app.querySelector<HTMLButtonElement>("#save")?.click(); return;
+  }
+  if (event.target instanceof HTMLElement && (event.target.matches("input,textarea,select") || event.target.isContentEditable)) return;
+  const key = event.key.toLowerCase();
+  if (key === "z" || key === "y") {
+    event.preventDefault(); travel(key === "y" || event.shiftKey ? "redo" : "undo");
+  }
+});
 render();
+if (globalThis.indexedDB) void draftInfo().then(draft => {
+  if (!current && !busy && draft) { pendingDraft = draft; render(); }
+}).catch(() => {});

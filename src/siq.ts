@@ -1,6 +1,9 @@
 import JSZip from "jszip";
 import type { PackageView, RoundView, ThemeView, QuestionView } from "./model";
 
+const MiB = 1024 * 1024;
+export const limits = { archive: 128 * MiB, expanded: 256 * MiB, xml: 8 * MiB, media: 64 * MiB, entries: 8192 } as const;
+
 const V5_NAMESPACE = "https://github.com/VladimirKhil/SI/blob/master/assets/siq_5.xsd";
 export type MediaType = "image" | "audio" | "video";
 const categories: Record<MediaType, string> = { image: "Images", audio: "Audio", video: "Video" };
@@ -162,7 +165,8 @@ export function updateType(question: QuestionView, value: string): void {
   if (value) question.element.setAttribute("type", value);
   else question.element.removeAttribute("type");
 }
-function parseDocument(xml: string, archive: JSZip, contentPath: string): PackageView {
+export function parseDocument(xml: string, archive: JSZip, contentPath: string): PackageView {
+  if (/<!DOCTYPE\s/i.test(xml)) throw new Error("DOCTYPE в файле content.xml не поддерживается.");
   const document = new DOMParser().parseFromString(xml, "application/xml");
   if (document.querySelector("parsererror")) throw new Error("content.xml содержит некорректный XML.");
   const root = document.documentElement;
@@ -188,20 +192,101 @@ export function createPackage(): PackageView {
   addQuestion(pkg, 0, 0);
   return pkg;
 }
-export async function importSiq(file: File): Promise<PackageView> {
-  const archive = await JSZip.loadAsync(file);
+// Loaded JSZip entries expose ZIP directory sizes on their compressed object.
+const newEntrySizes = new WeakMap<JSZip.JSZipObject, number>();
+function entrySize(entry: JSZip.JSZipObject): number | undefined {
+  const data = (entry as JSZip.JSZipObject & { _data?: { uncompressedSize?: number; byteLength?: number } })._data;
+  return newEntrySizes.get(entry) ?? data?.uncompressedSize ?? data?.byteLength;
+}
+function archiveSize(archive: JSZip): number {
+  return Object.values(archive.files).reduce((sum, entry) => sum + (entry.dir ? 0 : entrySize(entry) ?? 0), 0);
+}
+export function copyArchive(source: JSZip): JSZip {
+  const copy = new JSZip();
+  copy.files = Object.assign(Object.create(null), source.files);
+  (copy as JSZip & { comment?: string }).comment = (source as JSZip & { comment?: string }).comment;
+  return copy;
+}
+function checkArchive(archive: JSZip): void {
+  const entries = Object.entries(archive.files);
+  if (entries.length > limits.entries) throw new Error("Слишком много файлов в архиве.");
+  if (entries.some(([path, entry]) => {
+    const original = entry.unsafeOriginalName ?? path;
+    return original !== path || /^[\\/]|^[A-Za-z]:|\\|[\x00-\x1f]|(^|\/)\.\.(\/|$)/.test(original);
+  })) throw new Error("В архиве есть недопустимые пути к файлам.");
+  if (archiveSize(archive) > limits.expanded) throw new Error("Содержимое распакованного архива превышает 256 МБ.");
+}
+interface BytesStream {
+  on(event:"data", callback:(chunk:Uint8Array)=>void): BytesStream;
+  on(event:"error", callback:(error:Error)=>void): BytesStream;
+  on(event:"end", callback:()=>void): BytesStream;
+  resume():void;
+  pause():void;
+}
+function boundedEntry(entry: JSZip.JSZipObject, maximum: number, message: string): Promise<ArrayBuffer[]> {
+  if ((entrySize(entry) ?? 0) > maximum) return Promise.reject(new Error(message));
+  const stream = (entry as JSZip.JSZipObject & { internalStream(type:string):BytesStream }).internalStream("uint8array");
+  return new Promise((resolve, reject) => {
+    const chunks: ArrayBuffer[] = [];
+    let total = 0;
+    stream.on("data", (chunk: Uint8Array) => {
+      total += chunk.byteLength;
+      if (total > maximum) { stream.pause(); reject(new Error(message)); return; }
+      chunks.push(Uint8Array.from(chunk).buffer);
+    }).on("error", reject).on("end", () => resolve(chunks));
+    stream.resume();
+  });
+}
+async function boundedXml(entry: JSZip.JSZipObject): Promise<string> {
+  const chunks = await boundedEntry(entry, limits.xml, "Файл content.xml слишком большой (максимум 8 МБ).");
+  try {
+    const first = new Uint8Array(chunks[0] ?? new ArrayBuffer(0));
+    const encoding = first[0] === 0xff && first[1] === 0xfe ? "utf-16le"
+      : first[0] === 0xfe && first[1] === 0xff ? "utf-16be" : "utf-8";
+    const decoder = new TextDecoder(encoding, { fatal:true });
+    return chunks.map(chunk=>decoder.decode(chunk, { stream:true })).join("") + decoder.decode();
+  } catch { throw new Error("content.xml должен быть в кодировке UTF-8 или UTF-16 с BOM."); }
+}
+export async function previewMedia(pkg: PackageView, path: string, mime: string): Promise<Blob> {
+  const entry = pkg.archive.file(path);
+  if (!entry) throw new Error("Вложение отсутствует в архиве.");
+  const chunks = await boundedEntry(entry, limits.media, "Предпросмотр недоступен для вложений больше 64 МБ.");
+  return new Blob(chunks, { type:mime });
+}
+export async function openArchive(file: Blob): Promise<JSZip> {
+  if (file.size > limits.archive) throw new Error("Пакет больше 128 МБ.");
+  let archive: JSZip;
+  try { archive = await JSZip.loadAsync(file); }
+  catch { throw new Error("Файл не является читаемым архивом SIQ/ZIP."); }
+  checkArchive(archive);
+  return archive;
+}
+export async function importSiq(file: Blob): Promise<PackageView> {
+  const archive = await openArchive(file);
   const paths = Object.keys(archive.files).filter(path => !archive.files[path].dir && /(^|\/)content\.xml$/i.test(path));
-  const contentPath = paths.find(path => path.toLowerCase() === "content.xml") ?? (paths.length === 1 ? paths[0] : undefined);
+  const contentPath = paths.find(path => path === "content.xml") ?? (paths.length === 1 ? paths[0] : undefined);
   if (!contentPath) throw new Error(paths.length ? "В архиве найдено несколько файлов content.xml." : "В архиве не найден content.xml.");
-  const content = archive.file(contentPath)!;
-  return parseDocument(await content.async("text"), archive, contentPath);
+  return parseDocument(await boundedXml(archive.file(contentPath)!), archive, contentPath);
 }
 export function serializePackage(pkg: PackageView): string {
-  return '<?xml version="1.0" encoding="utf-8"?>\n' + new XMLSerializer().serializeToString(pkg.document);
+  // Chromium may re-emit the source declaration when serializing an imported document.
+  const xml = new XMLSerializer().serializeToString(pkg.document)
+    .replace(/^\uFEFF?<\?xml\s[^?]*\?>\r?\n?/i, "");
+  return '<?xml version="1.0" encoding="utf-8"?>\n' + xml;
 }
 export async function exportSiq(pkg: PackageView): Promise<Blob> {
-  pkg.archive.file(pkg.contentPath, serializePackage(pkg));
-  return pkg.archive.generateAsync({ type: "blob", compression: "DEFLATE" });
+  const xml = serializePackage(pkg);
+  if (new TextEncoder().encode(xml).byteLength > limits.xml) throw new Error("Файл content.xml слишком большой (максимум 8 МБ).");
+  // Exercise the same parser before offering a file that cannot be reopened.
+  const parsed = new DOMParser().parseFromString(xml, "application/xml");
+  if (parsed.querySelector("parsererror")) throw new Error("В пакете недопустимые символы XML. Проверь текст вопросов и названия.");
+  const archive = copyArchive(pkg.archive);
+  // Files already using DEFLATE can be copied without decompressing them.
+  archive.file(pkg.contentPath, xml, { compression: "DEFLATE" });
+  checkArchive(archive);
+  const blob = await archive.generateAsync({ type: "blob", compression: "DEFLATE", streamFiles: true });
+  if (blob.size > limits.archive) throw new Error("Готовый пакет больше 128 МБ. Уменьши размер вложений.");
+  return blob;
 }
 function folderPrefix(pkg: PackageView): string {
   return pkg.contentPath.slice(0, pkg.contentPath.lastIndexOf("/") + 1);
@@ -211,6 +296,9 @@ export async function addMedia(pkg: PackageView, question: QuestionView, file: F
   const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
   if (!mediaExtensions[type].includes(extension)) throw new Error("Формат файла не поддерживается для выбранного типа медиа.");
   if (!file.size) throw new Error("Файл пуст.");
+  if (file.size > limits.media) throw new Error("Одно вложение не может превышать 64 МБ.");
+  if (archiveSize(pkg.archive) + file.size > limits.expanded || Object.keys(pkg.archive.files).length + 4 > limits.entries)
+    throw new Error("В пакете слишком много вложений или они занимают слишком много места.");
   // Use native collection paths and a portable unique filename. Never overwrite an existing asset.
   const safe = file.name.replace(/[^\p{L}\p{N}._-]/gu, "_").replace(/^\.+/, "") || "media." + extension;
   const dot = safe.lastIndexOf(".");
@@ -236,14 +324,23 @@ export async function addMedia(pkg: PackageView, question: QuestionView, file: F
   if (files && globalThis.crypto?.subtle) {
     hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
   }
+  const archive = copyArchive(pkg.archive);
+  // Store new Unicode filenames verbatim; current SIGame loaders can resolve them
+  // directly. The reader still recognizes the escaped names in legacy packages.
+  const path = prefix + name;
+  archive.file(path, bytes);
+  newEntrySizes.set(archive.file(path)!, file.size);
   appendContent(question, type, name, true);
-  pkg.archive.file(prefix + encodeURIComponent(name), bytes);
+  pkg.archive = archive;
   if (files && hash) files.appendChild(make(files, "file", { name: category + "/" + name, hash }));
 }
 export function archiveMediaPath(pkg: PackageView, entry: ContentEntry): string | undefined {
   if (!entry.reference || !Object.hasOwn(categories, entry.type)) return undefined;
   const category = categories[entry.type as MediaType] + "/";
   for (const prefix of new Set([folderPrefix(pkg) + category, category])) {
+    for (const candidate of [prefix + entry.value, prefix + encodeURIComponent(entry.value)]) {
+      if (pkg.archive.file(candidate)) return candidate;
+    }
     const found = Object.keys(pkg.archive.files).find(path => {
       if (pkg.archive.files[path].dir || !path.startsWith(prefix)) return false;
       const filename = path.slice(prefix.length);

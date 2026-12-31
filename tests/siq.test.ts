@@ -115,14 +115,14 @@ describe("SIQ 0.4 editing", () => {
     expect(entries.slice(1).map(c=>c.value)).toEqual(["pic-2.png","pic-3.png","звук.mp3"]);
     expect(entries.slice(1).every(c=>c.reference)).toBe(true);
     expect(archiveMediaPath(pkg, entries[1])).toBe("nested/Images/pic-2.png");
-    expect(archiveMediaPath(pkg, entries[3])).toBe("nested/Audio/" + encodeURIComponent("звук.mp3"));
+    expect(archiveMediaPath(pkg, entries[3])).toBe("nested/Audio/звук.mp3");
     removeContent(q, entries[2]); // keep the asset because another question may refer to it.
     const zip = await JSZip.loadAsync(await exportSiq(pkg));
     expect(await zip.file("nested/Images/pic.png")!.async("text")).toBe("original");
     expect(await zip.file("nested/Images/pic-2.png")!.async("text")).toBe("new image");
     expect(await zip.file("nested/Images/pic-3.png")!.async("text")).toBe("another image");
     expect(await zip.file("nested/extra.bin")!.async("text")).toBe("keep");
-    expect(await zip.file("nested/Audio/" + encodeURIComponent("звук.mp3"))!.async("text")).toBe("audio");
+    expect(await zip.file("nested/Audio/звук.mp3")!.async("text")).toBe("audio");
     const roundTrip = await importSiq(new File([await exportSiq(pkg)], "media.siq"));
     expect(questionContent(roundTrip.rounds[0].themes[0].questions[0]).map(c=>c.value)).toEqual(["кто молодец?","pic-2.png","звук.mp3"]);
   });
@@ -152,4 +152,52 @@ it("still opens structures created by earlier Studio versions with empty namespa
   zip.file("content.xml", '<package xmlns="urn:siq" name="Test" version="5"><rounds><round xmlns="" name="Earlier Studio"><themes><theme name="T"><questions><question price="100"><params><param name="question" type="content"><item type="text">hello</item></param></params><right><answer>world</answer></right></question></questions></theme></themes></round></rounds></package>');
   const pkg = await importSiq(new File([await zip.generateAsync({type:"blob"})], "old-studio.siq"));
   expect(pkg.rounds[0].themes[0].questions[0].text).toBe("hello");
+});
+
+it("validates text encoding and handles the standard UTF-16 BOM", async () => {
+  const xml = '<package name="Тест" version="5"><rounds/></package>';
+  const bytes = new Uint8Array(2 + xml.length*2);
+  bytes.set([255,254]); const view = new DataView(bytes.buffer);
+  for (let i=0;i<xml.length;i++) view.setUint16(2+i*2,xml.charCodeAt(i),true);
+  const zip = new JSZip();
+  zip.file("content.xml", bytes);
+  const pkg = await importSiq(await zip.generateAsync({type:"blob"}));
+  expect(pkg.name).toBe("Тест");
+  const exported = await JSZip.loadAsync(await exportSiq(pkg));
+  expect(await exported.file("content.xml")!.async("string")).toContain('encoding="utf-8"');
+});
+
+it("leaves the live archive unchanged after exporting a package", async () => {
+  const {createPackage} = await import("../src/siq");
+  const pkg = createPackage();
+  expect(pkg.archive.file("content.xml")).toBeNull();
+  const output = await exportSiq(pkg);
+  expect(pkg.archive.file("content.xml")).toBeNull();
+  expect((await JSZip.loadAsync(output)).file("content.xml")).not.toBeNull();
+});
+
+it("rejects archives above the configured file limit before reading them", async () => {
+  const {limits} = await import("../src/siq");
+  const stub = new Blob();
+  Object.defineProperty(stub, "size", {value:limits.archive+1});
+  await expect(importSiq(stub)).rejects.toThrow("128 МБ");
+});
+
+it("rejects unsupported XML document types", async () => {
+  const zip = new JSZip();
+  zip.file("content.xml", '<!DOCTYPE package><package version="5"/>');
+  await expect(importSiq(await zip.generateAsync({type:"blob"}))).rejects.toThrow("DOCTYPE");
+});
+
+it("repeatedly imports and exports without duplicating the XML declaration", async () => {
+  const zip = new JSZip();
+  zip.file("content.xml", sample);
+  let pkg = await importSiq(await zip.generateAsync({type:"blob"}));
+  for (let i=0;i<3;i++) {
+    const blob = await exportSiq(pkg);
+    const xml = await (await JSZip.loadAsync(blob)).file("content.xml")!.async("string");
+    expect(xml.match(/<\?xml\s/g)).toHaveLength(1);
+    pkg = await importSiq(blob);
+  }
+  expect(pkg.name).toBe("Мой первый пак");
 });

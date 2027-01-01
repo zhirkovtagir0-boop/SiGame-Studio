@@ -1,3 +1,4 @@
+import { checkSpecial } from "./special";
 import type { PackageView } from "./model";
 import { archiveMediaPath, questionAnswers, questionContent, questionType } from "./siq";
 
@@ -24,6 +25,7 @@ export function inspectPackage(pkg: PackageView): Issue[] {
         if (Number(price) === -1) return; // SIGame reserves -1 for an empty question slot.
         const content = questionContent(q);
         const type = questionType(q);
+        for (const label of checkSpecial(q)) issues.push({severity:"error", label:`${where}: ${label}`, question});
         if (!content.some(entry => entry.value.trim()) && (!type || type === "simple"))
           issues.push({severity:"warning", label:`${where}: нет текста или медиа.`, question});
         if (!questionAnswers(q).some(a=>a.textContent?.trim()) && (!type || type === "simple"))

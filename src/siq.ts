@@ -151,13 +151,13 @@ export function removeAnswer(question: QuestionView, element: Element): void {
 }
 export const modernTypes: Record<string, string> = {
   "": "По правилам раунда", simple: "Обычный", stake: "Со ставкой",
-  stakeAll: "Ставка для всех", noRisk: "Без риска", forAll: "Для всех"
+  stakeAll: "Ставка для всех", withButton: "С кнопкой", secret: "Кот в мешке", secretPublicPrice: "Кот с объявленной ценой", secretNoQuestion: "Подарок", forYourself: "Для себя", noRisk: "Без риска", forAll: "Для всех"
 };
 export function questionType(question: QuestionView): string {
   return question.element.getAttribute("type") ?? directChild(question.element, "type")?.getAttribute("name") ?? "";
 }
 export function canEditType(question: QuestionView): boolean {
-  return !isLegacy(question.element) && !directChild(question.element, "type")
+  return !isLegacy(question.element) && !directChild(question.element, "type") && !directChild(question.element, "script")
     && Object.hasOwn(modernTypes, questionType(question));
 }
 export function updateType(question: QuestionView, value: string): void {

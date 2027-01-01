@@ -6,7 +6,8 @@ import {
   questionType, canEditType, updateType, modernTypes, addMedia, archiveMediaPath, previewMedia
 } from "./siq";
 import type { ContentEntry, MediaType } from "./siq";
-import type { PackageView } from "./model";
+import { readSimple, writeSimple, readPrice, writePrice, secretTypes, changeQuestionType, changeAnswerType, readOptions, addOption, removeOption, updateOption, chooseCorrect } from "./special";
+import type { QuestionView, PackageView } from "./model";
 import { EditHistory, snapshot, restore } from "./history";
 import { draftInfo, saveDraft, loadDraft, clearDraft } from "./recovery";
 import { inspectPackage } from "./validation";
@@ -153,6 +154,17 @@ function bindFile(): void {
 }
 function updateStructure(message: string): void { changed(message); render(); }
 
+function specialMarkup(q: QuestionView,key:string){
+ if(!canEditType(q))return "";
+ const t=questionType(q),a=readSimple(q,"answerType").value,p=readPrice(q),o=readOptions(q);
+ const select=(n:string,label:string,opts:Record<string,string>)=>{const r=readSimple(q,n);return r.editable?`<label class="special-field">${label}<select aria-label="${label}" data-special-select="${key}" data-name="${n}">${Object.entries({...opts,...(Object.hasOwn(opts,r.value)?{}:{[r.value]:r.value})}).map(([v,l])=>`<option value="${esc(v)}" ${r.value===v?"selected":""}>${esc(l)}</option>`).join("")}</select></label>`:`<span class="muted">${label}: нестандартный параметр сохранён</span>`;};
+ const input=(n:string,label:string)=>{const r=readSimple(q,n);return r.editable?`<label class="special-field">${label}<input aria-label="${label}" data-special-input="${key}" data-name="${n}" value="${esc(r.value)}"></label>`:"<span class='muted'>Нестандартный параметр сохранён</span>";};
+ const price=p.editable?`<div class="special-range">${(["minimum","maximum","step"] as const).map((k,i)=>`<label class="special-field">${["Минимум","Максимум","Шаг"][i]}<input aria-label="${["Минимум","Максимум","Шаг"][i]}" inputmode="numeric" data-special-price="${key}" data-name="${k}" value="${esc(p[k])}"></label>`).join("")}</div><span class="muted small">0–0: границы раунда; шаг 0: выбор границы.</span>`:"<span class='muted'>Нестандартная цена сохранена</span>";
+ return `<details class="special-settings" ${t&&t!=="simple"||a&&a!=="text"?"open":""}><summary>Правила вопроса и ответов</summary>
+ ${secretTypes.includes(t)?input("theme","Особая тема")+select("selectionMode","Кому передать",{"":"По правилам","exceptCurrent":"Кроме текущего игрока","any":"Любому игроку"})+price:""}
+ ${t==="secretNoQuestion"?'<p class="muted">Подарок: вопрос не задаётся.</p>':input("answerDuration","Время ответа (сек, 0 — по умолчанию)")+select("answerType","Формат ответа",{"":"По умолчанию","text":"Текст","number":"Число","select":"Выбор варианта"})+(a==="number"?input("answerDeviation","Допуск числа"):"")+(t==="forAll"?select("completionMode","Завершение",{"":"По правилам","firstCorrect":"Первый правильный"}):"")+(a==="select"?(o.editable?`<div class="special-options">${o.options.map((x,i)=>`<div class="answer-row"><label>${esc(x.label)} <input aria-label="Вариант ${esc(x.label)}" data-special-option="${key}" data-index="${i}" value="${esc(x.value)}" ${x.editable?"":"readonly"}></label><button class="secondary mini" aria-label="Сделать правильным ${esc(x.label)}" data-special-correct="${key}" data-label="${esc(x.label)}">✓</button><button class="danger subtle" data-special-remove="${key}" data-index="${i}" ${x.editable?"":"disabled"}>×</button></div>`).join("")}<button class="secondary mini" data-special-add="${key}">＋ Вариант выбора</button><span class="muted small">✓ записывает букву выбранного варианта в правильные ответы.</span></div>`:"<span class='muted'>Нестандартные варианты сохранены</span>"):"")}</details>`;
+}
+
 function bindEditor(p: PackageView): void {
   function on<T extends HTMLElement>(selector: string, event: string, action: (el: T) => void): void {
     app.querySelectorAll<T>(selector).forEach(el => el.addEventListener(event, () => { if (!busy) action(el); }));
@@ -204,7 +216,14 @@ function bindEditor(p: PackageView): void {
     beforeEdit(el); const [r,t] = indices(el.dataset.theme!); updateThemeName(p.rounds[r].themes[t], el.value); changed();
   });
   on<HTMLInputElement>("[data-price]", "input", el => { beforeEdit(el); updateQuestion(questionAt(el.dataset.price!), {price:el.value}); changed(); });
-  on<HTMLSelectElement>("[data-qtype]", "change", el => { beforeEdit(); updateType(questionAt(el.dataset.qtype!), el.value); changed(); });
+  on<HTMLSelectElement>("[data-qtype]", "change", el => { beforeEdit(); changeQuestionType(questionAt(el.dataset.qtype!), el.value); updateStructure("Тип вопроса изменён"); });
+  on<HTMLSelectElement>("[data-special-select]", "change",el=>{beforeEdit();const q=questionAt(el.dataset.specialSelect!);if(el.dataset.name==="answerType")changeAnswerType(q,el.value);else writeSimple(q,el.dataset.name!,el.value);updateStructure("Настройки вопроса изменены");});
+  on<HTMLInputElement>("[data-special-input]", "input",el=>{beforeEdit(el);writeSimple(questionAt(el.dataset.specialInput!),el.dataset.name!,el.value);changed();});
+  on<HTMLInputElement>("[data-special-price]", "input",el=>{beforeEdit(el);writePrice(questionAt(el.dataset.specialPrice!),el.dataset.name! as "minimum"|"maximum"|"step",el.value);changed();});
+  on<HTMLInputElement>("[data-special-option]", "input",el=>{beforeEdit(el);updateOption(questionAt(el.dataset.specialOption!),Number(el.dataset.index),el.value);changed();});
+  on<HTMLButtonElement>("[data-special-add]", "click",el=>{beforeEdit();addOption(questionAt(el.dataset.specialAdd!));updateStructure("Добавлен вариант");});
+  on<HTMLButtonElement>("[data-special-remove]", "click",el=>{beforeEdit();removeOption(questionAt(el.dataset.specialRemove!),Number(el.dataset.index));updateStructure("Вариант удалён");});
+  on<HTMLButtonElement>("[data-special-correct]", "click",el=>{beforeEdit();chooseCorrect(questionAt(el.dataset.specialCorrect!),el.dataset.label!);updateStructure("Правильный вариант выбран");});
   on<HTMLTextAreaElement>("[data-text]", "input", el => {
     const question = questionAt(el.dataset.text!);
     beforeEdit(el); updateContent(question, questionContent(question)[Number(el.dataset.index)], el.value); changed();
@@ -337,7 +356,7 @@ function render(): void {
         const ct = questionType(q);
         return `<div class="question" id="q-${key}"><div class="question-side"><label class="price-edit">Баллы<input type="number" step="1" min="-1" max="2147483647" required data-price="${key}" value="${esc(q.price)}" aria-label="Стоимость вопроса"></label><span class="question-index">№${qi+1}</span></div>
         <div class="qfields"><div class="item-head"><span>Тип вопроса</span>${canEditType(q) ? `<select aria-label="Тип вопроса" data-qtype="${key}">${Object.entries(modernTypes).map(([v,l])=>`<option value="${v}" ${ct===v?"selected":""}>${l}</option>`).join("")}</select>` : `<span class="muted">${esc(ct || "Исходный тип")} · сохранён</span>`}</div>
-        <div class="field-title">Вопрос</div>${questionContent(q).map((entry,i)=>contentMarkup(p,key,entry,i)).join("") || `<div class="empty">Нет доступных фрагментов текста.</div>`}
+        ${specialMarkup(q,key)}<div class="field-title">Вопрос</div>${questionContent(q).map((entry,i)=>contentMarkup(p,key,entry,i)).join("") || `<div class="empty">Нет доступных фрагментов текста.</div>`}
         ${canAddContent(q)?`<div class="inline-actions"><button class="secondary mini" data-add-text="${key}">＋ Текст</button>${Object.keys(accepts).map(type=>`<label class="secondary mini filepick">＋ ${mediaLabels[type]}<input aria-label="Добавить ${mediaLabels[type]}" type="file" data-media="${key}" data-type="${type}" accept="${accepts[type as MediaType]}"></label>`).join("")}</div>`:`<div class="muted small">Нестандартные параметры сохранены.</div>`}
         <div class="field-title">Правильные ответы</div>${questionAnswers(q).map((a,i)=>`<div class="answer-row"><textarea rows="1" data-answer="${key}" data-index="${i}" aria-label="Правильный ответ ${i+1}" ${a.children.length?"readonly":""}>
 ${esc(a.textContent ?? "")}</textarea><button class="danger subtle" data-remove-answer="${key}" data-index="${i}" aria-label="Удалить ответ ${i+1}">×</button></div>`).join("")}

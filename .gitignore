@@ -6,3 +6,5 @@ playwright-report/
 test-results/
 **/bin/
 **/obj/
+tooling/
+pw-browsers/

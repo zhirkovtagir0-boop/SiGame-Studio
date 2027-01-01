@@ -43,7 +43,8 @@ jobs:
           dotnet run --project tests/native -- \
             test-results/fixtures/studio-new.siq \
             test-results/fixtures/upstream-test.siq \
-            test-results/fixtures/upstream-edited.siq
+            test-results/fixtures/upstream-edited.siq \
+            test-results/fixtures/studio-structure.siq
       - name: Exercise browser-exported special question rules using the official engine
         run: |
           upstream="$RUNNER_TEMP/upstream-si"

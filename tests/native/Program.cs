@@ -5,8 +5,8 @@ static void Require(bool condition, string message)
     if (!condition) throw new InvalidDataException(message);
 }
 
-if (args.Length != 3)
-    throw new ArgumentException("Expected paths to Studio's export, the upstream sample, and its edited export.");
+if (args.Length != 4)
+    throw new ArgumentException("Expected paths to Studio's export, the upstream sample, its edited export, and the structural edit export.");
 
 var workspace = Directory.CreateTempSubdirectory("sigame-check-");
 try
@@ -41,6 +41,29 @@ try
         .SequenceEqual((after[0].Parameters["question"].ContentValue ?? []).Select(c=>c.Value)), "Media references changed in the upstream question.");
     Require(original.Images.SequenceEqual(edited.Images) && original.Video.SequenceEqual(edited.Video), "Upstream media collection changed.");
 
-    Console.WriteLine("Official SIPackages 7.14.0 loaded both Studio exports and verified rounds, answers, and embedded media.");
+    using var structured = await Read(3);
+    Require(structured.Package.Rounds.Count == 2 && structured.Package.Rounds[0].Name == "Копия раунда", "Round order incorrect.");
+    foreach (var round in structured.Package.Rounds)
+    {
+        Require(round.Themes.Count == 2 && round.Themes[0].Name == "Копия темы", "Theme order incorrect.");
+        foreach (var theme in round.Themes)
+        {
+            Require(theme.Questions.Count == 2, "Question duplication missing.");
+            var texts = theme.Questions.Select(q => q.Parameters["question"].ContentValue!.First(c => c.Type == "text").Value);
+            Require(texts.SequenceEqual(new[]{"Копия", "Первый"}), "Question order or copies incorrect.");
+            foreach(var q in theme.Questions)
+            {
+                var parts = q.Parameters["question"].ContentValue!.ToArray();
+                Require(parts[0].Type == "image" && parts[0].IsRef && parts[0].Value == "copy.png", "Content order or media reference incorrect.");
+                Require(q.Right.SequenceEqual(new[]{"A"}), "Copied answer changed.");
+                var asset = structured.TryGetMedia(parts[0]) ?? throw new InvalidDataException("Copied media reference unresolved.");
+                Require(asset.HasStream && asset.StreamLength > 0, "Copied media unavailable.");
+                using var stream = asset.Stream;
+                Require(stream?.ReadByte() == 0x89, "Wrong copied media data.");
+            }
+        }
+    }
+
+    Console.WriteLine("Official SIPackages 7.14.0 loaded all three Studio exports and verified rounds, answers, and embedded media.");
 }
 finally { workspace.Delete(recursive:true); }

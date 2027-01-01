@@ -1,6 +1,6 @@
 # SiGame Studio
 
-Простой браузерный редактор пакетов SiGame. Версия 0.6.0. [Что изменилось](CHANGELOG.md).
+Простой браузерный редактор пакетов SiGame. Версия 0.7.0. [Что изменилось](CHANGELOG.md).
 
 ## Запуск
 
@@ -15,6 +15,7 @@
 
 - Создавать новый пакет SIQ 5 с нуля и открывать существующие `.siq` и `.zip`.
 - Редактировать названия пакета, раундов и тем, издателя, цену и содержание вопросов.
+- Перемещать и дублировать раунды, темы и вопросы кнопками ↑/↓ и «Копия», перемещать текстовые и медиафрагменты без изменения файлов вложений. Цена и все параметры копируются как есть; копию можно редактировать независимо.
 - Добавлять и удалять раунды, темы, вопросы, текстовые фрагменты и альтернативные правильные ответы.
 - Выбирать обычные и финальные раунды; для SIQ 5 — типы вопросов «по правилам раунда», обычный, со ставкой, ставка для всех, кот в мешке (в том числе с объявленной ценой), подарок, без риска и для всех.
 - Настраивать тему, получателя и диапазон цены специальных вопросов; время ответа, числовой ответ с допуском и выбор из текстовых вариантов.
@@ -32,7 +33,7 @@
 - `npm run build` — проверка TypeScript и production-сборка.
 - `npm run preview` — просмотр production-сборки.
 - `npx playwright install chromium`, затем `npm run build && npm run test:e2e` — проверка production-сборки в Chromium.
-- `dotnet run --project tests/native -- test-results/fixtures/studio-new.siq test-results/fixtures/upstream-test.siq test-results/fixtures/upstream-edited.siq` — проверка браузерных выгрузок в официальной библиотеке SIPackages 7.14.0 (.NET 10).
+- `dotnet run --project tests/native -- test-results/fixtures/studio-new.siq test-results/fixtures/upstream-test.siq test-results/fixtures/upstream-edited.siq test-results/fixtures/studio-structure.siq` — проверка браузерных выгрузок в официальной библиотеке SIPackages 7.14.0 (.NET 10).
 - Проверка сценариев официальным движком: клонируй [SI](https://github.com/VladimirKhil/SI) на коммите `132ad16f369d3b6ae95c0001d21df1e33012d7ed`, собери `dotnet build /путь/SI/src/Common/SIEngine.Core/SIEngine.Core.csproj`, затем `dotnet run --project tests/gameplay -p:SIGameSource=/абсолютный/путь/SI -- test-results/fixtures/studio-special.siq`.
 - GitHub Actions проверяет сборку, браузерный сценарий и импорт в SIPackages; готовая статическая сборка доступна в артефакте `SiGame-Studio-web`. Содержимое артефакта можно отдать статическим HTTP-сервером.
 

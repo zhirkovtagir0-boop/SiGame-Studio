@@ -165,6 +165,62 @@ export function updateType(question: QuestionView, value: string): void {
   if (value) question.element.setAttribute("type", value);
   else question.element.removeAttribute("type");
 }
+function themeView(theme: Element): ThemeView {
+  const questions = directChild(theme, "questions");
+  return { element: theme, name: theme.getAttribute("name") ?? "",
+    questions: questions ? directChildren(questions, "question").map(view) : [] };
+}
+function roundView(round: Element): RoundView {
+  const themes = directChild(round, "themes");
+  return { element: round, name: round.getAttribute("name") ?? "",
+    themes: themes ? directChildren(themes, "theme").map(themeView) : [] };
+}
+
+/** Exchange only two known sibling slots. Unknown elements, whitespace,
+ * comments and legacy scenario markers keep their original positions. */
+function moveSibling<T extends {element: Element}>(items: T[], index: number, direction: -1 | 1): boolean {
+  if (direction !== -1 && direction !== 1) return false;
+  const target = index + direction, a = items[index], b = items[target];
+  if (!a || !b || !a.element.parentNode || a.element.parentNode !== b.element.parentNode) return false;
+  const parent = a.element.parentNode;
+  const placeholder = a.element.ownerDocument!.createComment("");
+  parent.replaceChild(placeholder, a.element);
+  parent.replaceChild(a.element, b.element);
+  parent.replaceChild(b.element, placeholder);
+  [items[index], items[target]] = [b, a];
+  return true;
+}
+function duplicateSibling<T extends {element: Element}>(items: T[], index: number, toView: (el: Element) => T): boolean {
+  const item = items[index];
+  if (!item || !item.element.parentNode) return false;
+  const copy = item.element.cloneNode(true) as Element;
+  item.element.parentNode.insertBefore(copy, item.element.nextSibling);
+  items.splice(index + 1, 0, toView(copy));
+  return true;
+}
+export function moveRound(pkg: PackageView, index: number, direction: -1 | 1): boolean {
+  return moveSibling(pkg.rounds, index, direction);
+}
+export function moveTheme(round: RoundView, index: number, direction: -1 | 1): boolean {
+  return moveSibling(round.themes, index, direction);
+}
+export function moveQuestion(theme: ThemeView, index: number, direction: -1 | 1): boolean {
+  return moveSibling(theme.questions, index, direction);
+}
+export function moveContent(question: QuestionView, index: number, direction: -1 | 1): boolean {
+  const moved = moveSibling(questionContent(question), index, direction);
+  if (moved) refresh(question);
+  return moved;
+}
+export function duplicateRound(pkg: PackageView, index: number): boolean {
+  return duplicateSibling(pkg.rounds, index, roundView);
+}
+export function duplicateTheme(round: RoundView, index: number): boolean {
+  return duplicateSibling(round.themes, index, themeView);
+}
+export function duplicateQuestion(theme: ThemeView, index: number): boolean {
+  return duplicateSibling(theme.questions, index, view);
+}
 export function parseDocument(xml: string, archive: JSZip, contentPath: string): PackageView {
   if (/<!DOCTYPE\s/i.test(xml)) throw new Error("DOCTYPE в файле content.xml не поддерживается.");
   const document = new DOMParser().parseFromString(xml, "application/xml");
@@ -173,15 +229,7 @@ export function parseDocument(xml: string, archive: JSZip, contentPath: string):
   if (root.localName !== "pack" && root.localName !== "package")
     throw new Error("Неизвестный корневой элемент <" + root.tagName + ">. Ожидался <pack> или <package>.");
   const roundsNode = directChild(root, "rounds");
-  const rounds: RoundView[] = roundsNode ? directChildren(roundsNode, "round").map(round => {
-    const themesNode = directChild(round, "themes");
-    const themes: ThemeView[] = themesNode ? directChildren(themesNode, "theme").map(theme => {
-      const questionsNode = directChild(theme, "questions");
-      return { element: theme, name: theme.getAttribute("name") ?? "",
-        questions: questionsNode ? directChildren(questionsNode, "question").map(view) : [] };
-    }) : [];
-    return { element: round, name: round.getAttribute("name") ?? "", themes };
-  }) : [];
+  const rounds: RoundView[] = roundsNode ? directChildren(roundsNode, "round").map(roundView) : [];
   return { document, root, archive, contentPath, name: root.getAttribute("name") ?? "Новый пак",
     publisher: root.getAttribute("publisher") ?? "", version: root.getAttribute("version") ?? "", rounds };
 }

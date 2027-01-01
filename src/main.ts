@@ -3,7 +3,8 @@ import {
   importSiq, exportSiq, createPackage, updatePackageName, updatePublisher, updateRoundName, updateRoundType,
   updateThemeName, updateQuestion, addRound, removeRound, addTheme, removeTheme, addQuestion, removeQuestion,
   questionContent, canAddContent, addText, updateContent, removeContent, questionAnswers, addAnswer, updateAnswer, removeAnswer,
-  questionType, canEditType, updateType, modernTypes, addMedia, archiveMediaPath, previewMedia
+  questionType, canEditType, updateType, modernTypes, addMedia, archiveMediaPath, previewMedia,
+  moveRound, moveTheme, moveQuestion, moveContent, duplicateRound, duplicateTheme, duplicateQuestion
 } from "./siq";
 import type { ContentEntry, MediaType } from "./siq";
 import { readSimple, writeSimple, readPrice, writePrice, secretTypes, changeQuestionType, changeAnswerType, readOptions, addOption, removeOption, updateOption, chooseCorrect } from "./special";
@@ -174,6 +175,28 @@ function bindEditor(p: PackageView): void {
     const [r,t,q] = indices(value);
     return p.rounds[r].themes[t].questions[q];
   };
+  // Every operation is a single undo step; restore keyboard focus after
+  // rebuilding the editor. Disabled boundary buttons never record changes.
+  on<HTMLButtonElement>("[data-structure]", "click", el => {
+    const kind = el.dataset.structure!, key = el.dataset.key!, action = el.dataset.action!;
+    const parts = indices(key);
+    const [r,t,q,i] = parts;
+    const duplicate = action === "copy";
+    const direction = action === "up" ? -1 : 1;
+    beforeEdit();
+    const moved = kind === "round" ? (duplicate ? duplicateRound(p,r) : moveRound(p,r,direction))
+      : kind === "theme" ? (duplicate ? duplicateTheme(p.rounds[r],t) : moveTheme(p.rounds[r],t,direction))
+      : kind === "question" ? (duplicate ? duplicateQuestion(p.rounds[r].themes[t],q) : moveQuestion(p.rounds[r].themes[t],q,direction))
+      : !duplicate && moveContent(questionAt([r,t,q].join(":")),i,direction);
+    if (!moved) return;
+    parts[parts.length-1] += duplicate ? 1 : direction;
+    updateStructure(duplicate ? "Создана копия" : "Порядок изменён");
+    const selector = '[data-structure="'+kind+'"][data-key="'+parts.join(":")+'"]';
+    const target = app.querySelector<HTMLButtonElement>(selector+'[data-action="'+action+'"]:not(:disabled)')
+      ?? app.querySelector<HTMLButtonElement>(selector+':not(:disabled)');
+    target?.focus({preventScroll:true});
+    target?.closest(".round, .theme, .question, .content-item")?.scrollIntoView({block:"nearest"});
+  });
   on<HTMLButtonElement>("#add-round", "click", () => {
     beforeEdit(); addRound(p); updateStructure("Добавлен раунд"); document.getElementById("round-" + (p.rounds.length - 1))?.scrollIntoView();
   });
@@ -320,10 +343,15 @@ function mimeType(entry: ContentEntry): string {
     mp3:"audio/mpeg", wav:"audio/wav", ogg:"audio/ogg", m4a:"audio/mp4", aac:"audio/aac", flac:"audio/flac", mp4:"video/mp4", webm:"video/webm", mov:"video/quicktime" };
   return mimes[ext] || "application/octet-stream";
 }
-function contentMarkup(p: PackageView, key: string, entry: ContentEntry, i: number): string {
+function orderControls(kind: string, key: string, index: number, length: number, noun: string, copy = true): string {
+  const button = (action: string, text: string, label: string, disabled = false) =>
+    `<button class="secondary mini order-button" data-structure="${kind}" data-key="${key}" data-action="${action}" aria-label="${label} ${noun}" title="${label} ${noun}" ${disabled?"disabled":""}>${text}</button>`;
+  return `<div class="order-controls" role="group" aria-label="Порядок: ${noun}">${button("up","↑","Выше:",index===0)}${button("down","↓","Ниже:",index===length-1)}${copy?button("copy","Копия","Копировать:"):""}</div>`;
+}
+function contentMarkup(p: PackageView, key: string, entry: ContentEntry, i: number, size: number): string {
   const label = mediaLabels[entry.type] || entry.type;
   const path = archiveMediaPath(p, entry);
-  return `<div class="content-item"><div class="item-head"><span>${esc(label)}</span><button class="danger subtle" data-remove-content="${key}" data-index="${i}">Удалить фрагмент</button></div>
+  return `<div class="content-item"><div class="item-head"><span>${esc(label)}</span>${orderControls("content",key+":"+i,i,size,"фрагмент "+(i+1),false)}<button class="danger subtle" data-remove-content="${key}" data-index="${i}">Удалить фрагмент</button></div>
     ${entry.editable ? `<textarea aria-label="Текст вопроса" data-text="${key}" data-index="${i}">
 ${esc(entry.value)}</textarea>`
       : `<div class="media-name">${esc(entry.value || "(пусто)")}</div>${path ? `<button class="secondary mini" data-preview="${key}" data-index="${i}">Просмотр</button>` : `<div class="muted small">${entry.reference ? "Вложение не найдено или формат не поддерживается" : "Исходный фрагмент сохранён без изменений"}</div>`}`}</div>`;
@@ -349,14 +377,14 @@ function render(): void {
     <section class="content"><div class="section-head"><div class="eyebrow">СОДЕРЖИМОЕ</div><h1>${esc(p.name || "Пакет без названия")}</h1></div>${checksMarkup()}
     ${p.rounds.map((r,ri)=>{
       const rt = r.element.getAttribute("type") || "standard";
-      return `<article class="round" id="round-${ri}"><div class="round-title"><span>Раунд ${ri+1}</span><input data-round="${ri}" value="${esc(r.name)}" aria-label="Название раунда"><select aria-label="Тип раунда" data-round-type="${ri}">${!["standard","final"].includes(rt)?`<option selected disabled>${esc(rt)}</option>`:""}<option value="standard" ${rt==="standard"?"selected":""}>Обычный</option><option value="final" ${rt==="final"?"selected":""}>Финальный</option></select><button class="danger" data-remove-round="${ri}">Удалить раунд</button></div>
-      ${r.themes.map((t,ti)=>`<div class="theme"><div class="theme-heading"><input class="theme-name" data-theme="${ri}:${ti}" value="${esc(t.name)}" aria-label="Название темы"><button class="danger subtle" data-remove-theme="${ri}:${ti}">Удалить тему</button></div><div class="questions">
+      return `<article class="round" id="round-${ri}"><div class="round-title"><span>Раунд ${ri+1}</span><input data-round="${ri}" value="${esc(r.name)}" aria-label="Название раунда"><select aria-label="Тип раунда" data-round-type="${ri}">${!["standard","final"].includes(rt)?`<option selected disabled>${esc(rt)}</option>`:""}<option value="standard" ${rt==="standard"?"selected":""}>Обычный</option><option value="final" ${rt==="final"?"selected":""}>Финальный</option></select>${orderControls("round",String(ri),ri,p.rounds.length,"раунд "+(ri+1))}<button class="danger" data-remove-round="${ri}">Удалить раунд</button></div>
+      ${r.themes.map((t,ti)=>`<div class="theme"><div class="theme-heading"><input class="theme-name" data-theme="${ri}:${ti}" value="${esc(t.name)}" aria-label="Название темы">${orderControls("theme",ri+":"+ti,ti,r.themes.length,"тема "+(ti+1))}<button class="danger subtle" data-remove-theme="${ri}:${ti}">Удалить тему</button></div><div class="questions">
       ${t.questions.map((q,qi)=>{
         const key = ri+":"+ti+":"+qi;
-        const ct = questionType(q);
+        const ct = questionType(q), entries = questionContent(q);
         return `<div class="question" id="q-${key}"><div class="question-side"><label class="price-edit">Баллы<input type="number" step="1" min="-1" max="2147483647" required data-price="${key}" value="${esc(q.price)}" aria-label="Стоимость вопроса"></label><span class="question-index">№${qi+1}</span></div>
-        <div class="qfields"><div class="item-head"><span>Тип вопроса</span>${canEditType(q) ? `<select aria-label="Тип вопроса" data-qtype="${key}">${Object.entries(modernTypes).map(([v,l])=>`<option value="${v}" ${ct===v?"selected":""}>${l}</option>`).join("")}</select>` : `<span class="muted">${esc(ct || "Исходный тип")} · сохранён</span>`}</div>
-        ${specialMarkup(q,key)}<div class="field-title">Вопрос</div>${questionContent(q).map((entry,i)=>contentMarkup(p,key,entry,i)).join("") || `<div class="empty">Нет доступных фрагментов текста.</div>`}
+        <div class="qfields">${orderControls("question",key,qi,t.questions.length,"вопрос "+(qi+1))}<div class="item-head"><span>Тип вопроса</span>${canEditType(q) ? `<select aria-label="Тип вопроса" data-qtype="${key}">${Object.entries(modernTypes).map(([v,l])=>`<option value="${v}" ${ct===v?"selected":""}>${l}</option>`).join("")}</select>` : `<span class="muted">${esc(ct || "Исходный тип")} · сохранён</span>`}</div>
+        ${specialMarkup(q,key)}<div class="field-title">Вопрос</div>${entries.map((entry,i)=>contentMarkup(p,key,entry,i,entries.length)).join("") || `<div class="empty">Нет доступных фрагментов текста.</div>`}
         ${canAddContent(q)?`<div class="inline-actions"><button class="secondary mini" data-add-text="${key}">＋ Текст</button>${Object.keys(accepts).map(type=>`<label class="secondary mini filepick">＋ ${mediaLabels[type]}<input aria-label="Добавить ${mediaLabels[type]}" type="file" data-media="${key}" data-type="${type}" accept="${accepts[type as MediaType]}"></label>`).join("")}</div>`:`<div class="muted small">Нестандартные параметры сохранены.</div>`}
         <div class="field-title">Правильные ответы</div>${questionAnswers(q).map((a,i)=>`<div class="answer-row"><textarea rows="1" data-answer="${key}" data-index="${i}" aria-label="Правильный ответ ${i+1}" ${a.children.length?"readonly":""}>
 ${esc(a.textContent ?? "")}</textarea><button class="danger subtle" data-remove-answer="${key}" data-index="${i}" aria-label="Удалить ответ ${i+1}">×</button></div>`).join("")}

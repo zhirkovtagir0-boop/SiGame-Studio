@@ -44,7 +44,8 @@ jobs:
             test-results/fixtures/studio-new.siq \
             test-results/fixtures/upstream-test.siq \
             test-results/fixtures/upstream-edited.siq \
-            test-results/fixtures/studio-structure.siq
+            test-results/fixtures/studio-structure.siq \
+            test-results/fixtures/studio-preview.siq
       - name: Exercise browser-exported special question rules using the official engine
         run: |
           upstream="$RUNNER_TEMP/upstream-si"

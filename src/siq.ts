@@ -60,31 +60,62 @@ export interface ContentEntry {
   editable: boolean;
   reference: boolean;
 }
+function modernContent(param: Element): ContentEntry[] {
+  return directChildren(param, "item").map(element => ({
+    element, type: element.getAttribute("type") || "text", value: element.textContent ?? "",
+    editable: (element.getAttribute("type") || "text") === "text" && !element.children.length && element.getAttribute("isRef")?.toLowerCase() !== "true",
+    reference: element.getAttribute("isRef")?.toLowerCase() === "true"
+  }));
+}
+function legacyContent(atoms: Element[]): ContentEntry[] {
+  return atoms.map(element => {
+    const type = element.getAttribute("type") || "text";
+    const text = element.textContent ?? "";
+    const reference = type !== "text" && type !== "say" && text.startsWith("@");
+    return { element, type: type === "voice" ? "audio" : type, value: reference ? text.slice(1) : text,
+      editable: (type === "text" || type === "say") && !element.children.length, reference };
+  });
+}
+function isContentParam(param: Element): boolean {
+  return !param.getAttribute("type") || param.getAttribute("type") === "content";
+}
 export function questionContent(question: QuestionView): ContentEntry[] {
   const q = question.element;
   const param = questionParam(q);
-  if (param && (!param.getAttribute("type") || param.getAttribute("type") === "content")) {
-    return directChildren(param, "item").map(element => ({
-      element, type: element.getAttribute("type") || "text", value: element.textContent ?? "",
-      editable: (element.getAttribute("type") || "text") === "text" && !element.children.length && element.getAttribute("isRef")?.toLowerCase() !== "true",
-      reference: element.getAttribute("isRef")?.toLowerCase() === "true"
-    }));
-  }
+  if (param && isContentParam(param)) return modernContent(param);
   const scenario = directChild(q, "scenario");
   if (scenario) {
     const atoms = directChildren(scenario, "atom");
     const marker = atoms.findIndex(a => a.getAttribute("type") === "marker");
-    return (marker === -1 ? atoms : atoms.slice(0, marker)).map(element => {
-      const type = element.getAttribute("type") || "text";
-      const text = element.textContent ?? "";
-      const reference = type !== "text" && type !== "say" && text.startsWith("@");
-      return { element, type: type === "voice" ? "audio" : type, value: reference ? text.slice(1) : text,
-        editable: (type === "text" || type === "say") && !element.children.length, reference };
-    });
+    return legacyContent(marker === -1 ? atoms : atoms.slice(0, marker));
   }
   const old = directChild(q, "question");
   if (old) return [{ element: old, type: "text", value: old.textContent ?? "", editable: !old.children.length, reference: false }];
   return [];
+}
+/** Read-only answer reveal content, separate from accepted answer strings.
+ * Mirrors official QuestionParameterNames.Answer and legacy marker split.
+ * Unknown/ambiguous answer parameters are preserved but not interpreted. */
+export function answerContent(question: QuestionView): { entries: ContentEntry[]; unsupported: boolean } {
+  const q = question.element;
+  const params = directChild(q, "params");
+  if (params) {
+    const answers = directChildren(params, "param").filter(p => p.getAttribute("name") === "answer");
+    if (answers.length) {
+      const answer = answers[0];
+      if (answers.length !== 1 || !isContentParam(answer) || answer.hasAttribute("ref") || answer.hasAttribute("isRef"))
+        return { entries: [], unsupported: true };
+      return { entries: modernContent(answer).map(e => ({...e, editable: false})),
+        unsupported: answer.children.length !== directChildren(answer, "item").length };
+    }
+  }
+  const scenario = directChild(q, "scenario");
+  if (scenario) {
+    const atoms = directChildren(scenario, "atom");
+    const marker = atoms.findIndex(a=>a.getAttribute("type") === "marker");
+    if (marker >= 0) return { entries: legacyContent(atoms.slice(marker+1).filter(a=>a.getAttribute("type") !== "marker")).map(e=>({...e,editable:false})), unsupported:false };
+  }
+  return { entries: [], unsupported: false };
 }
 export function canAddContent(question: QuestionView): boolean {
   const param = questionParam(question.element);

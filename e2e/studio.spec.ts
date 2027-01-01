@@ -8,7 +8,7 @@ const upstreamFixture = "test-results/fixtures/upstream-test.siq";
 const editedFixture = "test-results/fixtures/upstream-edited.siq";
 const upstreamUrl = "https://raw.githubusercontent.com/VladimirKhil/SI/132ad16f369d3b6ae95c0001d21df1e33012d7ed/test/Common/SIPackages.Tests/test.siq";
 const upstreamHash = "51b369c2b8923e8af2a3fa34eaf4fb846af0dc65b9d6b6c5245525c3b047a094";
-const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/V0AAAAASUVORK5CYII=", "base64");
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNoWPD/PwAG4gMfuACXewAAAABJRU5ErkJggg==", "base64");
 
 test.beforeAll(async () => { await mkdir("test-results/fixtures", { recursive:true }); });
 
@@ -202,4 +202,84 @@ test("reorders and duplicates questions, content, themes and rounds without copy
   await expect(page.locator(".media-name")).toHaveCount(8);
   await page.setViewportSize({width:390,height:844});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("rehearses ordered SIQ5 questions and legacy reveal without edits or remote media",async({page})=>{
+  // Only test-local synthetic image and silent PCM (not a recording).
+  const wav=Buffer.alloc(44+1600);
+  wav.write("RIFF",0);wav.writeUInt32LE(wav.length-8,4);wav.write("WAVEfmt ",8);wav.writeUInt32LE(16,16);
+  wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(8000,24);wav.writeUInt32LE(16000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write("data",36);wav.writeUInt32LE(1600,40);
+  const xml='<package xmlns="https://github.com/VladimirKhil/SI/blob/master/assets/siq_5.xsd" version="5" name="Preview"><rounds><round name="R"><themes><theme name="T"><questions>'+
+    '<question price="100" type="simple"><params><param name="question" type="content"><item type="text">Line &lt;b&gt; one</item><item type="image" isRef="True">pixel.png</item><item type="audio" isRef="True">silence.wav</item><item type="image">https://example.invalid/never.png</item></param><param name="answerType" type="simple">select</param><param name="answerOptions" type="group"><param name="A" type="content"><item type="text">Alpha</item></param><param name="B" type="content"><item type="text">Beta</item></param></param><param name="answer" type="content"><item type="text">Explanation</item><item type="image" isRef="True">pixel.png</item></param></params><right><answer>B</answer></right></question>'+
+    '<question price="200"><params><param name="question" type="content"><item type="text">Second</item></param></params><right><answer>Other</answer></right></question></questions></theme></themes></round></rounds></package>';
+  const zip=new JSZip();zip.file("content.xml",xml);zip.file("Images/pixel.png",png);zip.file("Audio/silence.wav",wav);
+  const buffer=await zip.generateAsync({type:"nodebuffer"});
+  const errors:Error[]=[];page.on("pageerror",e=>errors.push(e));
+  const remote:string[]=[];page.on("request",r=>{if(r.url().includes("example.invalid"))remote.push(r.url());});
+  await page.addInitScript(()=>{
+    const created:string[]=[],revoked:string[]=[];
+    const create=URL.createObjectURL.bind(URL),revoke=URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL=(blob)=>{const u=create(blob);created.push(u);return u;};
+    URL.revokeObjectURL=(u)=>{revoked.push(u);revoke(u);};
+    Object.assign(window,{previewCreated:created,previewRevoked:revoked});
+  });
+  await page.goto("/");
+  await page.getByLabel("Открыть .siq",{exact:true}).setInputFiles({name:"preview.siq",mimeType:"application/zip",buffer});
+  await expect(page.getByRole("status")).toHaveText("Загружен: preview.siq");
+  await page.locator('[data-question-preview="0:0:0"]').click();
+  const modal=page.getByRole("dialog",{name:"Предпросмотр вопроса"});
+  await expect(modal).toBeVisible();
+  await expect(modal.locator(".preview-clue .preview-fragment")).toHaveCount(4);
+  await expect(modal.locator(".preview-clue .preview-fragment").first()).toContainText("Line <b> one");
+  await expect(modal.locator("b")).toHaveCount(0);
+  await expect(modal.getByText("Beta",{exact:false})).toBeVisible();
+  await expect(modal.getByRole("region",{name:"Правильный ответ"})).toBeHidden();
+  await expect(modal.locator("img,audio,video")).toHaveCount(0);
+  await expect(modal.getByRole("button",{name:"Предыдущий вопрос"})).toBeDisabled();
+  await modal.getByRole("button",{name:"Загрузить Картинка: pixel.png"}).click();
+  await expect(modal.locator("img")).toBeVisible();
+  await expect.poll(()=>modal.locator("img").evaluate((e:HTMLImageElement)=>e.naturalWidth)).toBe(1);
+  await modal.getByRole("button",{name:"Загрузить Аудио: silence.wav"}).click();
+  const audio=modal.locator("audio");
+  await expect(audio).toBeVisible();
+  expect(await audio.evaluate((e:HTMLAudioElement)=>({paused:e.paused,autoplay:e.autoplay,controls:e.controls}))).toEqual({paused:true,autoplay:false,controls:true});
+  await modal.getByRole("button",{name:"Показать ответ"}).click();
+  await expect(modal.getByRole("region",{name:"Правильный ответ"})).toContainText("B — Beta");
+  await expect(modal.getByText("Explanation",{exact:true})).toBeVisible();
+  await modal.getByRole("region",{name:"Правильный ответ"}).getByRole("button",{name:"Загрузить Картинка: pixel.png"}).click();
+  await expect(modal.locator("img")).toHaveCount(2);
+  await modal.getByRole("button",{name:"Скрыть ответ"}).click();
+  await expect(modal.locator("img")).toHaveCount(1);
+  await expect.poll(()=>page.evaluate(()=>(window as any).previewRevoked.length)).toBe(1);
+  await modal.getByRole("button",{name:"Следующий вопрос"}).click();
+  await expect(modal).toContainText("Second");
+  await expect(modal.getByRole("button",{name:"Следующий вопрос"})).toBeDisabled();
+  await expect(modal.getByRole("region",{name:"Правильный ответ"})).toBeHidden();
+  await expect.poll(()=>page.evaluate(()=>(window as any).previewRevoked.length)).toBe(3);
+  await modal.getByRole("button",{name:"Показать ответ"}).click();
+  await expect(modal.getByRole("region",{name:"Правильный ответ"})).toContainText("Other");
+  await page.setViewportSize({width:390,height:844});
+  expect(await modal.evaluate(e=>e.scrollWidth<=e.clientWidth)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(modal).toHaveCount(0);
+  await expect(page.locator('[data-question-preview="0:0:0"]')).toBeFocused();
+  await expect(page.locator("#dirty")).toHaveText("✓ Без изменений");
+  await expect(page.getByRole("button",{name:"Отменить",exact:true})).toBeDisabled();
+  expect(remote).toEqual([]);expect(errors).toEqual([]);
+  const download=page.waitForEvent("download");
+  await page.getByRole("button",{name:"Скачать .siq"}).click();
+  await (await download).saveAs("test-results/fixtures/studio-preview.siq");
+  const saved=await JSZip.loadAsync(await readFile("test-results/fixtures/studio-preview.siq"));
+  expect((await saved.file("content.xml")!.async("text")).replace(/^<\?xml[^?]*\?>\n?/,"")).toEqual(xml);
+  expect(await saved.file("Audio/silence.wav")!.async("nodebuffer")).toEqual(wav);
+  const legacy=new JSZip();
+  legacy.file("content.xml",'<package version="4" name="Legacy"><rounds><round name="R"><themes><theme name="T"><questions><question price="100"><scenario><atom>Legacy clue</atom><atom type="marker"/><atom>Legacy reveal</atom></scenario><right><answer>yes</answer></right></question></questions></theme></themes></round></rounds></package>');
+  await page.getByLabel("Открыть",{exact:true}).setInputFiles({name:"legacy.siq",mimeType:"application/zip",buffer:await legacy.generateAsync({type:"nodebuffer"})});
+  await page.locator('[data-question-preview="0:0:0"]').click();
+  await expect(modal).toContainText("Legacy clue");
+  await expect(modal.getByText("Legacy reveal")).toHaveCount(0);
+  await modal.getByRole("button",{name:"Показать ответ"}).click();
+  await expect(modal.getByText("Legacy reveal")).toBeVisible();
+  await modal.getByRole("button",{name:"Закрыть предпросмотр"}).click();
+  await expect(modal).toHaveCount(0);
 });

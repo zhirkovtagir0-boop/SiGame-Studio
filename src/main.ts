@@ -13,6 +13,8 @@ import { EditHistory, snapshot, restore } from "./history";
 import { draftInfo, saveDraft, loadDraft, clearDraft } from "./recovery";
 import { inspectPackage } from "./validation";
 import type { Issue } from "./validation";
+import { openQuestionPreview } from "./preview";
+import { mediaMimeType } from "./media";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 let current: PackageView | null = null;
@@ -175,6 +177,9 @@ function bindEditor(p: PackageView): void {
     const [r,t,q] = indices(value);
     return p.rounds[r].themes[t].questions[q];
   };
+  on<HTMLButtonElement>("[data-question-preview]", "click", el => {
+    openQuestionPreview(p, el.dataset.questionPreview!, el);
+  });
   // Every operation is a single undo step; restore keyboard focus after
   // rebuilding the editor. Disabled boundary buttons never record changes.
   on<HTMLButtonElement>("[data-structure]", "click", el => {
@@ -289,7 +294,7 @@ function bindEditor(p: PackageView): void {
     const path = archiveMediaPath(p, entry);
     if (!path) { statusText("Вложение отсутствует в архиве"); return; }
     el.disabled = true;
-    void previewMedia(p, path, mimeType(entry)).then(blob => {
+    void previewMedia(p, path, mediaMimeType(entry)).then(blob => {
       if (!el.isConnected) return;
       const url = URL.createObjectURL(blob);
       previewUrls.push(url);
@@ -337,12 +342,6 @@ function bindEditor(p: PackageView): void {
       .finally(() => { busy = false; render(); });
   });
 }
-function mimeType(entry: ContentEntry): string {
-  const ext = entry.value.split(".").pop()?.toLowerCase() || "";
-  const mimes: Record<string, string> = { jpg:"image/jpeg", jpeg:"image/jpeg", png:"image/png", gif:"image/gif", webp:"image/webp", bmp:"image/bmp",
-    mp3:"audio/mpeg", wav:"audio/wav", ogg:"audio/ogg", m4a:"audio/mp4", aac:"audio/aac", flac:"audio/flac", mp4:"video/mp4", webm:"video/webm", mov:"video/quicktime" };
-  return mimes[ext] || "application/octet-stream";
-}
 function orderControls(kind: string, key: string, index: number, length: number, noun: string, copy = true): string {
   const button = (action: string, text: string, label: string, disabled = false) =>
     `<button class="secondary mini order-button" data-structure="${kind}" data-key="${key}" data-action="${action}" aria-label="${label} ${noun}" title="${label} ${noun}" ${disabled?"disabled":""}>${text}</button>`;
@@ -383,7 +382,7 @@ function render(): void {
         const key = ri+":"+ti+":"+qi;
         const ct = questionType(q), entries = questionContent(q);
         return `<div class="question" id="q-${key}"><div class="question-side"><label class="price-edit">Баллы<input type="number" step="1" min="-1" max="2147483647" required data-price="${key}" value="${esc(q.price)}" aria-label="Стоимость вопроса"></label><span class="question-index">№${qi+1}</span></div>
-        <div class="qfields">${orderControls("question",key,qi,t.questions.length,"вопрос "+(qi+1))}<div class="item-head"><span>Тип вопроса</span>${canEditType(q) ? `<select aria-label="Тип вопроса" data-qtype="${key}">${Object.entries(modernTypes).map(([v,l])=>`<option value="${v}" ${ct===v?"selected":""}>${l}</option>`).join("")}</select>` : `<span class="muted">${esc(ct || "Исходный тип")} · сохранён</span>`}</div>
+        <div class="qfields"><div class="item-head">${orderControls("question",key,qi,t.questions.length,"вопрос "+(qi+1))}<button class="secondary mini question-preview-button" data-question-preview="${key}">Предпросмотр</button></div><div class="item-head"><span>Тип вопроса</span>${canEditType(q) ? `<select aria-label="Тип вопроса" data-qtype="${key}">${Object.entries(modernTypes).map(([v,l])=>`<option value="${v}" ${ct===v?"selected":""}>${l}</option>`).join("")}</select>` : `<span class="muted">${esc(ct || "Исходный тип")} · сохранён</span>`}</div>
         ${specialMarkup(q,key)}<div class="field-title">Вопрос</div>${entries.map((entry,i)=>contentMarkup(p,key,entry,i,entries.length)).join("") || `<div class="empty">Нет доступных фрагментов текста.</div>`}
         ${canAddContent(q)?`<div class="inline-actions"><button class="secondary mini" data-add-text="${key}">＋ Текст</button>${Object.keys(accepts).map(type=>`<label class="secondary mini filepick">＋ ${mediaLabels[type]}<input aria-label="Добавить ${mediaLabels[type]}" type="file" data-media="${key}" data-type="${type}" accept="${accepts[type as MediaType]}"></label>`).join("")}</div>`:`<div class="muted small">Нестандартные параметры сохранены.</div>`}
         <div class="field-title">Правильные ответы</div>${questionAnswers(q).map((a,i)=>`<div class="answer-row"><textarea rows="1" data-answer="${key}" data-index="${i}" aria-label="Правильный ответ ${i+1}" ${a.children.length?"readonly":""}>
@@ -399,7 +398,7 @@ ${esc(a.textContent ?? "")}</textarea><button class="danger subtle" data-remove-
 }
 app.addEventListener("focusout", () => { lastEdit = null; });
 document.addEventListener("keydown", event => {
-  if (!current || busy || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+  if (document.querySelector("dialog.question-preview[open]") || !current || busy || !(event.ctrlKey || event.metaKey) || event.altKey) return;
   if (event.key.toLowerCase() === "s") {
     event.preventDefault(); app.querySelector<HTMLButtonElement>("#save")?.click(); return;
   }

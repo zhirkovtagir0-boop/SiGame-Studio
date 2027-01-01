@@ -29,3 +29,21 @@ select{font:inherit;background:#151e49;color:#fff;border:1px solid #344477;borde
 .order-button:disabled{cursor:default}
 .theme-heading .order-controls{flex:none}
 @media(max-width:760px){.theme-heading .order-controls{flex:1 0 auto}.order-button{min-width:32px}.round-title{gap:8px}}
+
+/* Read-only question rehearsal; supports keyboard and narrow screens. */
+.question-preview{width:min(760px,calc(100% - 24px));max-height:calc(100dvh - 24px);padding:0;border:1px solid #536dc0;border-radius:16px;background:#10183e;color:#f4f6ff;overflow:hidden}
+.question-preview::backdrop{background:#030619cc}
+.question-preview[open]{display:flex;flex-direction:column}
+.preview-head,.preview-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:16px 20px;flex:none}
+.preview-head{border-bottom:1px solid #263568}.preview-head h2{margin:0;font-size:19px}
+.preview-foot{border-top:1px solid #263568}.preview-foot .mini{min-height:36px}
+.preview-body{padding:16px 20px;overflow:auto;min-height:0;overscroll-behavior:contain}
+.preview-meta,.preview-type{margin:0 0 10px;overflow-wrap:anywhere}
+.preview-type{font-weight:750;color:#aebeff}.preview-fragments{padding-left:26px;margin:12px 0}
+.preview-fragment{padding:12px;border:1px solid #263568;border-radius:9px;background:#0b1234;margin:8px 0;overflow-wrap:anywhere}
+.preview-fragment-label{display:block;color:#aebbe8;font-size:12px;font-weight:700;margin-bottom:6px}
+.preview-text{white-space:pre-wrap;overflow-wrap:anywhere}.preview-fragment .media-preview{margin:8px 0;max-width:100%}.preview-fragment audio{width:100%}.preview-fragment button{margin-top:8px}
+.preview-answer{background:#17254a;border:1px solid #536dc0;border-radius:10px;padding:12px;margin:12px 0}
+.preview-answer h3,.preview-clue h3{margin:0 0 8px;font-size:15px}.preview-options{overflow-wrap:anywhere}
+.preview-answer[hidden]{display:none}
+@media(max-width:480px){.preview-head,.preview-foot,.preview-body{padding:12px}.preview-head h2{font-size:16px}.preview-foot{justify-content:center}.preview-fragments{padding-left:20px}}

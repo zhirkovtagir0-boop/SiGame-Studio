@@ -5,8 +5,8 @@ static void Require(bool condition, string message)
     if (!condition) throw new InvalidDataException(message);
 }
 
-if (args.Length != 4)
-    throw new ArgumentException("Expected paths to Studio's export, the upstream sample, its edited export, and the structural edit export.");
+if (args.Length != 5)
+    throw new ArgumentException("Expected paths to Studio's export, the upstream sample, its edited export, the structural edit export, and the preview export.");
 
 var workspace = Directory.CreateTempSubdirectory("sigame-check-");
 try
@@ -64,6 +64,24 @@ try
         }
     }
 
-    Console.WriteLine("Official SIPackages 7.14.0 loaded all three Studio exports and verified rounds, answers, and embedded media.");
+    using var preview = await Read(4);
+    var previewQuestions = preview.Package.Rounds[0].Themes[0].Questions;
+    Require(previewQuestions.Count == 2, "Preview changed question count.");
+    var previewQuestion = previewQuestions[0];
+    Require(previewQuestion.Right.SequenceEqual(new[]{"B"}), "Preview changed selected answer.");
+    var previewClue = previewQuestion.Parameters["question"].ContentValue!.ToArray();
+    Require(previewClue.Select(c=>c.Type).SequenceEqual(new[]{"text","image","audio","image"}), "Preview changed clue order.");
+    Require(previewClue[0].Value == "Line <b> one", "Preview changed escaped text.");
+    Require(previewClue[1].IsRef && previewClue[1].Value == "pixel.png", "Preview changed image reference.");
+    Require(previewClue[2].IsRef && previewClue[2].Value == "silence.wav", "Preview changed audio reference.");
+    Require(!previewClue[3].IsRef && previewClue[3].Value == "https://example.invalid/never.png", "Preview changed external URI.");
+    var reveal = previewQuestion.Parameters["answer"].ContentValue!.ToArray();
+    Require(reveal.Length == 2 && reveal[0].Value == "Explanation" && reveal[1].IsRef && reveal[1].Value == "pixel.png", "Preview changed reveal order or content.");
+    var revealMedia = preview.TryGetMedia(reveal[1]) ?? throw new InvalidDataException("Preview reveal media unresolved.");
+    Require(revealMedia.HasStream && revealMedia.StreamLength > 0, "Preview reveal media unavailable.");
+    using var revealStream = revealMedia.Stream;
+    Require(revealStream?.ReadByte() == 0x89, "Preview changed reveal image.");
+
+    Console.WriteLine("Official SIPackages 7.14.0 loaded all four Studio exports and verified rounds, answers, and embedded media.");
 }
 finally { workspace.Delete(recursive:true); }

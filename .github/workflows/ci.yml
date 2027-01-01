@@ -4,19 +4,69 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
+          cache: npm
       - name: Install dependencies
-        run: npm install
-      - name: Run tests
+        run: npm ci
+      - name: Run unit and editor tests
         run: npm test
       - name: Build application
         run: npm run build
+      - name: Install Playwright Chromium
+        run: |
+          if ! npx playwright install --with-deps chromium; then
+            chrome="$(command -v google-chrome || command -v chromium)"
+            test -n "$chrome"
+            echo "STUDIO_CHROMIUM=$chrome" >> "$GITHUB_ENV"
+          fi
+      - name: Smoke-test the production build in Chromium
+        run: npm run test:e2e
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Import exported packs with the official SIGame package reader
+        run: |
+          dotnet run --project tests/native -- \
+            test-results/fixtures/studio-new.siq \
+            test-results/fixtures/upstream-test.siq \
+            test-results/fixtures/upstream-edited.siq \
+            test-results/fixtures/studio-structure.siq \
+            test-results/fixtures/studio-preview.siq
+      - name: Exercise browser-exported special question rules using the official engine
+        run: |
+          upstream="$RUNNER_TEMP/upstream-si"
+          git init "$upstream"
+          git -C "$upstream" remote add origin https://github.com/VladimirKhil/SI.git
+          git -C "$upstream" sparse-checkout init --cone
+          git -C "$upstream" sparse-checkout set assets src/Common/SIPackages src/Common/SIEngine.Core
+          git -C "$upstream" fetch --depth 1 --filter=blob:none origin 132ad16f369d3b6ae95c0001d21df1e33012d7ed
+          git -C "$upstream" checkout FETCH_HEAD
+          dotnet build "$upstream/src/Common/SIEngine.Core/SIEngine.Core.csproj"
+          dotnet run --project tests/gameplay -p:SIGameSource="$upstream" -- test-results/fixtures/studio-special.siq
+      - name: Save tested web build
+        uses: actions/upload-artifact@v4
+        with:
+          name: SiGame-Studio-web
+          path: dist/
+          if-no-files-found: error
+      - name: Save browser traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: test-results/playwright/
+          if-no-files-found: ignore

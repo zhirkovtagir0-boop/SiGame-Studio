@@ -1,19 +1,23 @@
 {
   "name": "sigame-studio",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.8.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:e2e": "playwright test"
   },
-  "dependencies": { "jszip": "^3.10.1" },
+  "dependencies": {
+    "jszip": "^3.10.1"
+  },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "jsdom": "^25.0.1",
     "typescript": "^5.7.3",
     "vite": "^6.0.7",
-    "vitest": "^2.1.8",
-    "jsdom": "^25.0.1"
+    "vitest": "^2.1.8"
   }
 }

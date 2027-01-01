@@ -1,6 +1,6 @@
 import { checkSpecial } from "./special";
 import type { PackageView } from "./model";
-import { archiveMediaPath, questionAnswers, questionContent, questionType } from "./siq";
+import { archiveMediaPath, canEditType, questionAnswers, questionContent, questionType } from "./siq";
 
 export interface Issue { severity: "error" | "warning"; label: string; question?: string }
 
@@ -26,9 +26,9 @@ export function inspectPackage(pkg: PackageView): Issue[] {
         const content = questionContent(q);
         const type = questionType(q);
         for (const label of checkSpecial(q)) issues.push({severity:"error", label:`${where}: ${label}`, question});
-        if (!content.some(entry => entry.value.trim()) && (!type || type === "simple"))
+        if (!content.some(entry => entry.value.trim()) && (canEditType(q) && type !== "secretNoQuestion"))
           issues.push({severity:"warning", label:`${where}: нет текста или медиа.`, question});
-        if (!questionAnswers(q).some(a=>a.textContent?.trim()) && (!type || type === "simple"))
+        if (!questionAnswers(q).some(a=>a.textContent?.trim()) && (canEditType(q) && type !== "secretNoQuestion"))
           issues.push({severity:"warning", label:`${where}: нет правильного ответа.`, question});
         content.forEach(entry => {
           if (entry.reference && ["image","audio","video"].includes(entry.type) && !archiveMediaPath(pkg, entry))

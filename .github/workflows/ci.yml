@@ -44,6 +44,17 @@ jobs:
             test-results/fixtures/studio-new.siq \
             test-results/fixtures/upstream-test.siq \
             test-results/fixtures/upstream-edited.siq
+      - name: Exercise browser-exported special question rules using the official engine
+        run: |
+          upstream="$RUNNER_TEMP/upstream-si"
+          git init "$upstream"
+          git -C "$upstream" remote add origin https://github.com/VladimirKhil/SI.git
+          git -C "$upstream" sparse-checkout init --cone
+          git -C "$upstream" sparse-checkout set assets src/Common/SIPackages src/Common/SIEngine.Core
+          git -C "$upstream" fetch --depth 1 --filter=blob:none origin 132ad16f369d3b6ae95c0001d21df1e33012d7ed
+          git -C "$upstream" checkout FETCH_HEAD
+          dotnet build "$upstream/src/Common/SIEngine.Core/SIEngine.Core.csproj"
+          dotnet run --project tests/gameplay -p:SIGameSource="$upstream" -- test-results/fixtures/studio-special.siq
       - name: Save tested web build
         uses: actions/upload-artifact@v4
         with:

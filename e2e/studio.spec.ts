@@ -109,3 +109,49 @@ test("round-trips an official SIGame test package without touching non-XML entri
   for (const path of assets) expect(await after.file(path)!.async("nodebuffer")).toEqual(await before.file(path)!.async("nodebuffer"));
   expect(await after.file("content.xml")!.async("string")).toContain("Edited answer");
 });
+
+test("exports special settings and choices through the editor, then reopens them",async({page})=>{
+ test.setTimeout(60000);
+ await page.goto("/");
+ await page.getByRole("button",{name:"Создать пакет"}).click();
+ const q=()=>page.locator(".question").last();
+ const add=()=>page.getByRole("button",{name:"＋ Добавить вопрос",exact:true}).click();
+ async function type(t:string,text:string,answer:string){
+  await q().getByLabel("Тип вопроса",{exact:true}).selectOption(t);
+  await q().getByLabel("Текст вопроса",{exact:true}).fill(text);
+  await q().getByLabel("Правильный ответ 1",{exact:true}).fill(answer);
+ }
+ await type("secret","Сколько?","42");
+ await q().getByLabel("Особая тема").fill("Special theme");
+ await q().getByLabel("Кому передать").selectOption("any");
+ await q().getByLabel("Минимум",{exact:true}).fill("100");
+ await q().getByLabel("Максимум",{exact:true}).fill("500");
+ await q().getByLabel("Шаг",{exact:true}).fill("100");
+ await q().getByLabel("Время ответа (сек, 0 — по умолчанию)").fill("17");
+ await q().getByLabel("Формат ответа").selectOption("number");
+ await q().getByLabel("Допуск числа").fill("5");
+ await add(); await type("stake","Auction","A");
+ await add(); await type("secretPublicPrice","Cat","B");
+ await q().getByLabel("Особая тема").fill("Public theme");
+ await add(); await q().getByLabel("Тип вопроса",{exact:true}).selectOption("secretNoQuestion");
+ await add(); await type("forAll","Choose","B");
+ await q().getByLabel("Формат ответа").selectOption("select");
+ await q().getByLabel("Вариант A",{exact:true}).fill("Alpha");
+ await q().getByLabel("Вариант B",{exact:true}).fill("Beta");
+ await q().getByRole("button",{name:"Сделать правильным B"}).click();
+ await q().getByLabel("Завершение").selectOption("firstCorrect");
+ await q().getByLabel("Время ответа (сек, 0 — по умолчанию)").fill("20");
+ await add(); await type("stakeAll","Hidden stake","C");
+ await add(); await type("noRisk","Own question","D");
+ await page.getByRole("button",{name:"Проверить",exact:true}).click();
+ await expect(page.getByRole("region",{name:"Проверка пакета"})).toContainText("Замечаний нет");
+ const d=page.waitForEvent("download");await page.keyboard.press("Control+s");
+ await (await d).saveAs("test-results/fixtures/studio-special.siq");
+ const bytes=await readFile("test-results/fixtures/studio-special.siq");
+ await page.getByLabel("Открыть",{exact:true}).setInputFiles({name:"special.siq",mimeType:"application/zip",buffer:bytes});
+ await expect(page.getByRole("status")).toHaveText("Загружен: special.siq");
+ await expect(page.locator(".question").first().getByLabel("Максимум",{exact:true})).toHaveValue("500");
+ await expect(page.locator(".question").nth(4).getByLabel("Вариант B",{exact:true})).toHaveValue("Beta");
+ await expect(page.locator(".question").nth(4).getByLabel("Правильный ответ 1",{exact:true})).toHaveValue("B");
+});
+
